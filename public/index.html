@@ -13,14 +13,85 @@
           <span class="badge">Cloudflare Workers AI</span>
           <h1>Presentation Speech Analyzer</h1>
           <p class="subtitle">
-            Pinpoint intonation drops, stuttering, filler words, pacing spikes, and weak phrasing with timestamped coaching.
+            Group presentation clips into personal projects with shared context, then analyze individual clips or your entire presentation together.
           </p>
         </div>
       </header>
 
       <main class="layout">
+        <!-- 1. Personal Projects Workspace -->
+        <section class="card projects-card">
+          <div class="section-header">
+            <h2>1. Personal Projects</h2>
+            <div class="header-actions">
+              <button id="newProjectBtn" class="btn btn-secondary" type="button">+ New Project</button>
+              <button id="deleteProjectBtn" class="btn btn-danger-outline hidden" type="button">Delete Project</button>
+            </div>
+          </div>
+
+          <div class="project-bar">
+            <label class="field grow">
+              <span>Active Project</span>
+              <select id="projectSelect"></select>
+            </label>
+            <div class="project-bar-actions">
+              <button id="analyzeProjectBtn" class="btn btn-accent" type="button" disabled>
+                Analyze Project
+              </button>
+            </div>
+          </div>
+          <p id="projectAnalyzeStatus" class="muted small"></p>
+
+          <!-- Create / Edit Project Drawer -->
+          <form id="projectForm" class="project-form hidden">
+            <div class="form-grid">
+              <label class="field">
+                <span>Project Name</span>
+                <input
+                  id="projectNameInput"
+                  type="text"
+                  required
+                  placeholder="e.g., Seed Pitch — TechLeague Finals"
+                />
+              </label>
+              <label class="field">
+                <span>Shared Presentation Context</span>
+                <input
+                  id="projectContextInput"
+                  type="text"
+                  placeholder="e.g., 4-minute demo pitch to technical judges; focus on clarity & confidence"
+                />
+              </label>
+            </div>
+            <div class="form-actions">
+              <button class="btn btn-primary" type="submit">Save Project</button>
+              <button id="cancelProjectBtn" class="btn btn-secondary" type="button">Cancel</button>
+            </div>
+          </form>
+
+          <!-- Active Project Context & Clips -->
+          <div id="activeProjectPanel" class="active-project-panel hidden">
+            <div class="context-banner">
+              <div>
+                <strong id="activeProjectTitle"></strong>
+                <p id="activeProjectContext" class="muted small"></p>
+              </div>
+              <button id="editProjectContextBtn" class="btn btn-secondary btn-sm" type="button">
+                Edit Context
+              </button>
+            </div>
+
+            <div class="clips-header">
+              <h3>Grouped Clips (<span id="clipCount">0</span>)</h3>
+              <span class="muted small">Stored locally in your browser (IndexedDB)</span>
+            </div>
+            <div id="clipsList" class="clips-list"></div>
+          </div>
+        </section>
+
+        <!-- 2. Add Clip / Record or Upload -->
         <section class="card capture-card">
-          <h2>1. Record or Upload Presentation Clip</h2>
+          <h2>2. Add Presentation Clip</h2>
 
           <div class="capture-actions">
             <button id="recordBtn" class="btn btn-primary" type="button">
@@ -45,11 +116,20 @@
 
           <div class="form-grid">
             <label class="field">
-              <span>Presentation Context (optional)</span>
+              <span>Clip Title</span>
+              <input
+                id="clipTitleInput"
+                type="text"
+                placeholder="e.g., First Prsentation"
+              />
+            </label>
+
+            <label class="field">
+              <span>Clip Context / Notes (optional)</span>
               <input
                 id="contextInput"
                 type="text"
-                placeholder="e.g., 3-minute product demo pitch to technical judges"
+                placeholder="e.g., Supposed to sound energetic; transitions into live demo"
               />
             </label>
 
@@ -78,8 +158,11 @@
           </div>
 
           <div class="submit-row">
+            <button id="saveClipBtn" class="btn btn-secondary" type="button" disabled>
+              Add Clip to Project
+            </button>
             <button id="analyzeBtn" class="btn btn-accent" type="button" disabled>
-              Analyze Presentation
+              Analyze This Clip
             </button>
             <span id="analyzeStatus" class="muted"></span>
           </div>
@@ -87,10 +170,22 @@
           <div id="errorBanner" class="error-banner hidden" role="alert"></div>
         </section>
 
+        <!-- Project-Wide Report -->
+        <section id="projectReportSection" class="card project-report hidden">
+          <div class="scores-header">
+            <h2>Project-Wide Analysis</h2>
+            <span id="projectModelTag" class="badge subtle"></span>
+          </div>
+          <p id="projectSummaryText" class="summary-text"></p>
+          <div id="projectScoresGrid" class="scores-grid"></div>
+          <div id="projectDetailsGrid" class="project-details-grid"></div>
+        </section>
+
+        <!-- Single Clip Results -->
         <section id="resultsSection" class="results hidden">
           <section class="card scores-card">
             <div class="scores-header">
-              <h2>2. Delivery Scorecard</h2>
+              <h2>Clip Delivery Scorecard <span id="activeClipHeading" class="muted small"></span></h2>
               <span id="modelUsedTag" class="badge subtle"></span>
             </div>
             <p id="summaryText" class="summary-text"></p>
@@ -101,7 +196,7 @@
 
           <section class="card issues-card">
             <div class="issues-header">
-              <h2>3. Timestamped Fixes</h2>
+              <h2>Timestamped Fixes</h2>
               <div id="filterBar" class="filter-bar">
                 <button class="chip active" data-filter="all" type="button">All</button>
                 <button class="chip" data-filter="intonation" type="button">Intonation</button>
@@ -115,7 +210,7 @@
           </section>
 
           <section class="card transcript-card">
-            <h2>4. Interactive Transcript</h2>
+            <h2>Interactive Transcript</h2>
             <p class="muted small">Click any word to jump the audio player to that moment.</p>
             <div id="transcriptFlow" class="transcript-flow"></div>
           </section>

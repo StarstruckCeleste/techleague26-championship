@@ -1,14 +1,23 @@
 import {
   ANALYSIS_JSON_SCHEMA,
+  PROJECT_ANALYSIS_JSON_SCHEMA,
   arrayBufferToBase64,
   buildCoachingMessages,
+  buildProjectCoachingMessages,
   buildTimestampedTranscript,
   computeDeterministicMetrics,
   normalizeAsrOutput,
-  parseAndMergeCoaching
+  parseAndMergeCoaching,
+  parseProjectCoaching
 } from "./analysis";
 import { ASR_MODELS, LLM_MODELS, resolveAllowedModel } from "./models";
-import type { AnalysisResponse, Env, ProsodyMetrics, TranscriptWord } from "./types";
+import type {
+  AnalysisResponse,
+  Env,
+  ProjectAnalysisRequest,
+  ProsodyMetrics,
+  TranscriptWord
+} from "./types";
 
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // 25 MB
 
@@ -60,7 +69,8 @@ async function transcribeWithWorkersAi(
 async function generateCoaching(
   env: Env,
   llmModel: string,
-  messages: Array<{ role: "system" | "user"; content: string }>
+  messages: Array<{ role: "system" | "user"; content: string }>,
+  schema: Record<string, unknown> = ANALYSIS_JSON_SCHEMA
 ): Promise<unknown> {
   try {
     return await env.AI.run(llmModel as keyof AiModels, {
@@ -69,7 +79,7 @@ async function generateCoaching(
       max_tokens: 2048,
       response_format: {
         type: "json_schema",
-        json_schema: ANALYSIS_JSON_SCHEMA
+        json_schema: schema
       }
     } as never);
   } catch {
@@ -211,6 +221,47 @@ async function handleAnalyze(request: Request, env: Env): Promise<Response> {
   return Response.json(payload);
 }
 
+async function handleAnalyzeProject(request: Request, env: Env): Promise<Response> {
+  const defaultLlm = env.DEFAULT_LLM_MODEL || LLM_MODELS[0].id;
+  const contentType = request.headers.get("content-type") || "";
+  if (!contentType.includes("application/json")) {
+    return Response.json(
+      { error: "Expected application/json body for project analysis." },
+      { status: 415 }
+    );
+  }
+
+  const body = (await request.json()) as Partial<ProjectAnalysisRequest>;
+  if (!body.projectName || !body.projectName.trim()) {
+    return Response.json(
+      { error: "Missing 'projectName' in request body." },
+      { status: 400 }
+    );
+  }
+  if (!Array.isArray(body.clips) || body.clips.length === 0) {
+    return Response.json(
+      { error: "Project must contain at least one analyzed clip." },
+      { status: 400 }
+    );
+  }
+
+  const llmModel = resolveAllowedModel(body.llmModel, defaultLlm, LLM_MODELS);
+  const messages = buildProjectCoachingMessages({
+    projectName: body.projectName.trim(),
+    projectContext: body.projectContext?.trim(),
+    clips: body.clips
+  });
+
+  const raw = await generateCoaching(
+    env,
+    llmModel,
+    messages,
+    PROJECT_ANALYSIS_JSON_SCHEMA
+  );
+  const result = parseProjectCoaching(raw, body.clips, llmModel);
+  return Response.json(result);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -243,6 +294,16 @@ export default {
       } catch (err) {
         const message =
           err instanceof Error ? err.message : "Speech analysis failed.";
+        return Response.json({ error: message }, { status: 500 });
+      }
+    }
+
+    if (url.pathname === "/api/analyze-project" && request.method === "POST") {
+      try {
+        return await handleAnalyzeProject(request, env);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Project analysis failed.";
         return Response.json({ error: message }, { status: 500 });
       }
     }

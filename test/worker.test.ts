@@ -130,4 +130,71 @@ describe("Worker API routes", () => {
     );
     expect(res.status).toBe(400);
   });
+
+  it("synthesizes project-wide coaching across grouped clips", async () => {
+    const env = createMockEnv();
+    env.AI = {
+      run: async () => ({
+        response: {
+          scores: {
+            overall: 81,
+            fluency: 78,
+            intonation: 80,
+            wordChoice: 84,
+            pacing: 82
+          },
+          summary: "Strong narrative arc across the two clips with minor filler habits.",
+          recurringPatterns: ["Opens sections with 'um'"],
+          transitionsFeedback: "Smooth bridge from problem statement to demo.",
+          strengths: ["Clear problem framing"],
+          clipHighlights: [
+            { clipTitle: "Part 1: Hook", topFix: "Drop the opening 'um'." }
+          ],
+          prioritizedActions: ["Practice silent 0.5s openings"]
+        }
+      })
+    } as unknown as Ai;
+
+    const res = await worker.fetch(
+      new Request("https://example.com/api/analyze-project", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectName: "Seed Pitch",
+          projectContext: "3-minute investor demo",
+          clips: [
+            {
+              title: "Part 1: Hook",
+              transcript: "Um welcome everyone to our demo.",
+              metrics: {
+                durationSec: 3.2,
+                wordCount: 6,
+                wordsPerMinute: 112,
+                fillerCount: 1,
+                repetitionCount: 0,
+                longPauseCount: 0,
+                fillers: [],
+                repetitions: [],
+                longPauses: []
+              },
+              prosody: null,
+              scores: { overall: 78, fluency: 75, intonation: 78, wordChoice: 80, pacing: 79 },
+              issues: []
+            }
+          ]
+        })
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      scores: { overall: number };
+      recurringPatterns: string[];
+      clipHighlights: Array<{ clipTitle: string; topFix: string }>;
+    };
+    expect(body.scores.overall).toBe(81);
+    expect(body.recurringPatterns).toHaveLength(1);
+    expect(body.clipHighlights[0].clipTitle).toBe("Part 1: Hook");
+  });
 });

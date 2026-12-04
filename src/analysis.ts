@@ -4,6 +4,9 @@ import type {
   FillerHit,
   IssueSeverity,
   PauseHit,
+  ProjectAnalysisResponse,
+  ProjectClipHighlight,
+  ProjectClipSummaryInput,
   ProsodyMetrics,
   RepetitionHit,
   SpeechIssue,
@@ -682,5 +685,181 @@ export function parseAndMergeCoaching(
     summary,
     strengths,
     issues
+  };
+}
+
+export const PROJECT_ANALYSIS_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    scores: {
+      type: "object",
+      properties: {
+        overall: { type: "integer", minimum: 1, maximum: 100 },
+        fluency: { type: "integer", minimum: 1, maximum: 100 },
+        intonation: { type: "integer", minimum: 1, maximum: 100 },
+        wordChoice: { type: "integer", minimum: 1, maximum: 100 },
+        pacing: { type: "integer", minimum: 1, maximum: 100 }
+      },
+      required: ["overall", "fluency", "intonation", "wordChoice", "pacing"]
+    },
+    summary: { type: "string" },
+    recurringPatterns: {
+      type: "array",
+      items: { type: "string" }
+    },
+    transitionsFeedback: { type: "string" },
+    strengths: {
+      type: "array",
+      items: { type: "string" }
+    },
+    clipHighlights: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          clipTitle: { type: "string" },
+          topFix: { type: "string" }
+        },
+        required: ["clipTitle", "topFix"]
+      }
+    },
+    prioritizedActions: {
+      type: "array",
+      items: { type: "string" }
+    }
+  },
+  required: [
+    "scores",
+    "summary",
+    "recurringPatterns",
+    "transitionsFeedback",
+    "strengths",
+    "clipHighlights",
+    "prioritizedActions"
+  ]
+};
+
+export function buildProjectCoachingMessages(params: {
+  projectName: string;
+  projectContext?: string;
+  clips: ProjectClipSummaryInput[];
+}): Array<{ role: "system" | "user"; content: string }> {
+  const { projectName, projectContext, clips } = params;
+
+  const clipSections = clips.map((clip, idx) => {
+    const topIssues = clip.issues
+      .slice(0, 5)
+      .map(
+        (i) =>
+          `  - [${i.category}/${i.severity} @ ${i.startSec.toFixed(1)}s] "${i.excerpt}": ${i.explanation}`
+      )
+      .join("\n");
+
+    const prosodyLine = clip.prosody
+      ? `Pitch mean ${clip.prosody.pitchMeanHz ?? "?"} Hz (±${clip.prosody.pitchStdHz ?? "?"} Hz), monotone windows: ${clip.prosody.monotoneWindows.length}`
+      : "Acoustic prosody unavailable";
+
+    return [
+      `Clip ${idx + 1}: "${clip.title}"`,
+      clip.notes ? `Clip Context/Notes: ${clip.notes}` : null,
+      `Metrics: ${clip.metrics.durationSec}s, ${clip.metrics.wordsPerMinute} WPM, fillers=${clip.metrics.fillerCount}, stutters=${clip.metrics.repetitionCount}, pauses=${clip.metrics.longPauseCount}`,
+      `Scores: overall=${clip.scores.overall}, fluency=${clip.scores.fluency}, intonation=${clip.scores.intonation}, wordChoice=${clip.scores.wordChoice}, pacing=${clip.scores.pacing}`,
+      `Prosody: ${prosodyLine}`,
+      `Transcript: ${clip.transcript}`,
+      topIssues ? `Key Issues:\n${topIssues}` : "Key Issues: none"
+    ]
+      .filter(Boolean)
+      .join("\n");
+  });
+
+  const systemPrompt = [
+    "You are an executive presentation coach reviewing a multi-clip presentation project.",
+    "Synthesize patterns across all clips in order: recurring vocal habits (fillers, stutters, monotone drops), pacing consistency, narrative transitions between clips, and word choice.",
+    "Score overall, fluency, intonation, wordChoice, and pacing as integers from 1 to 100.",
+    "Return strictly valid JSON matching the schema."
+  ].join("\n");
+
+  const userPrompt = [
+    `Project Name: ${projectName}`,
+    projectContext ? `Shared Project Context: ${projectContext}` : "Shared Project Context: None provided",
+    `Total Clips: ${clips.length}`,
+    "",
+    clipSections.join("\n\n---\n\n")
+  ].join("\n");
+
+  return [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt }
+  ];
+}
+
+export function parseProjectCoaching(
+  rawLlm: unknown,
+  clips: ProjectClipSummaryInput[],
+  llmModel: string
+): ProjectAnalysisResponse {
+  const parsed = extractJsonObject(rawLlm);
+
+  const avgScore = (key: keyof SpeechScores) =>
+    clips.length > 0
+      ? Math.round(clips.reduce((sum, c) => sum + c.scores[key], 0) / clips.length)
+      : 75;
+
+  const fallbackScores: SpeechScores = {
+    overall: avgScore("overall"),
+    fluency: avgScore("fluency"),
+    intonation: avgScore("intonation"),
+    wordChoice: avgScore("wordChoice"),
+    pacing: avgScore("pacing")
+  };
+
+  const rawScores = (parsed?.scores ?? {}) as Record<string, unknown>;
+  const allZero =
+    rawScores.overall === 0 &&
+    rawScores.fluency === 0 &&
+    rawScores.intonation === 0 &&
+    rawScores.wordChoice === 0 &&
+    rawScores.pacing === 0;
+
+  const scores: SpeechScores = allZero
+    ? fallbackScores
+    : {
+        overall: clampScore(rawScores.overall, fallbackScores.overall),
+        fluency: clampScore(rawScores.fluency, fallbackScores.fluency),
+        intonation: clampScore(rawScores.intonation, fallbackScores.intonation),
+        wordChoice: clampScore(rawScores.wordChoice, fallbackScores.wordChoice),
+        pacing: clampScore(rawScores.pacing, fallbackScores.pacing)
+      };
+
+  const toStringArray = (val: unknown): string[] =>
+    Array.isArray(val)
+      ? val.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+      : [];
+
+  const clipHighlights: ProjectClipHighlight[] = Array.isArray(parsed?.clipHighlights)
+    ? parsed.clipHighlights
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => ({
+          clipTitle: typeof item.clipTitle === "string" ? item.clipTitle.trim() : "Clip",
+          topFix: typeof item.topFix === "string" ? item.topFix.trim() : ""
+        }))
+        .filter((item) => item.topFix.length > 0)
+    : [];
+
+  return {
+    models: { llm: llmModel },
+    scores,
+    summary:
+      typeof parsed?.summary === "string" && parsed.summary.trim()
+        ? parsed.summary.trim()
+        : `Synthesized feedback across ${clips.length} clips.`,
+    recurringPatterns: toStringArray(parsed?.recurringPatterns),
+    transitionsFeedback:
+      typeof parsed?.transitionsFeedback === "string" && parsed.transitionsFeedback.trim()
+        ? parsed.transitionsFeedback.trim()
+        : "Review transitions between clips to maintain consistent energy and pacing.",
+    strengths: toStringArray(parsed?.strengths),
+    clipHighlights,
+    prioritizedActions: toStringArray(parsed?.prioritizedActions)
   };
 }

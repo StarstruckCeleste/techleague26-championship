@@ -109,3 +109,38 @@ export interface AnalysisResponse {
   strengths: string[];
   issues: SpeechIssue[];
 }
+
+export interface ProjectClipSummaryInput {
+  title: string;
+  notes?: string;
+  transcript: string;
+  metrics: DeterministicMetrics;
+  prosody: ProsodyMetrics | null;
+  scores: SpeechScores;
+  issues: SpeechIssue[];
+}
+
+export interface ProjectAnalysisRequest {
+  projectName: string;
+  projectContext?: string;
+  llmModel?: string;
+  clips: ProjectClipSummaryInput[];
+}
+
+export interface ProjectClipHighlight {
+  clipTitle: string;
+  topFix: string;
+}
+
+export interface ProjectAnalysisResponse {
+  models: {
+    llm: string;
+  };
+  scores: SpeechScores;
+  summary: string;
+  recurringPatterns: string[];
+  transitionsFeedback: string;
+  strengths: string[];
+  clipHighlights: ProjectClipHighlight[];
+  prioritizedActions: string[];
+}

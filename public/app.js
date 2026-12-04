@@ -1,4 +1,30 @@
 import { extractProsodyMetrics } from "/prosody.js";
+import {
+  addClipToProject,
+  createProject,
+  deleteClip,
+  deleteProject,
+  listClipsByProject,
+  listProjects,
+  updateClip,
+  updateProject
+} from "/storage.js";
+
+const projectSelect = document.getElementById("projectSelect");
+const newProjectBtn = document.getElementById("newProjectBtn");
+const deleteProjectBtn = document.getElementById("deleteProjectBtn");
+const analyzeProjectBtn = document.getElementById("analyzeProjectBtn");
+const projectAnalyzeStatus = document.getElementById("projectAnalyzeStatus");
+const projectForm = document.getElementById("projectForm");
+const projectNameInput = document.getElementById("projectNameInput");
+const projectContextInput = document.getElementById("projectContextInput");
+const cancelProjectBtn = document.getElementById("cancelProjectBtn");
+const activeProjectPanel = document.getElementById("activeProjectPanel");
+const activeProjectTitle = document.getElementById("activeProjectTitle");
+const activeProjectContext = document.getElementById("activeProjectContext");
+const editProjectContextBtn = document.getElementById("editProjectContextBtn");
+const clipCount = document.getElementById("clipCount");
+const clipsList = document.getElementById("clipsList");
 
 const recordBtn = document.getElementById("recordBtn");
 const fileInput = document.getElementById("fileInput");
@@ -6,14 +32,23 @@ const recordingStatus = document.getElementById("recordingStatus");
 const audioPreviewWrap = document.getElementById("audioPreviewWrap");
 const audioPlayer = document.getElementById("audioPlayer");
 const audioMeta = document.getElementById("audioMeta");
+const clipTitleInput = document.getElementById("clipTitleInput");
 const contextInput = document.getElementById("contextInput");
 const asrSelect = document.getElementById("asrSelect");
 const llmSelect = document.getElementById("llmSelect");
+const saveClipBtn = document.getElementById("saveClipBtn");
 const analyzeBtn = document.getElementById("analyzeBtn");
 const analyzeStatus = document.getElementById("analyzeStatus");
 const errorBanner = document.getElementById("errorBanner");
 
+const projectReportSection = document.getElementById("projectReportSection");
+const projectModelTag = document.getElementById("projectModelTag");
+const projectSummaryText = document.getElementById("projectSummaryText");
+const projectScoresGrid = document.getElementById("projectScoresGrid");
+const projectDetailsGrid = document.getElementById("projectDetailsGrid");
+
 const resultsSection = document.getElementById("resultsSection");
+const activeClipHeading = document.getElementById("activeClipHeading");
 const modelUsedTag = document.getElementById("modelUsedTag");
 const summaryText = document.getElementById("summaryText");
 const scoresGrid = document.getElementById("scoresGrid");
@@ -22,6 +57,12 @@ const strengthsWrap = document.getElementById("strengthsWrap");
 const filterBar = document.getElementById("filterBar");
 const issuesList = document.getElementById("issuesList");
 const transcriptFlow = document.getElementById("transcriptFlow");
+
+let projects = [];
+let activeProjectId = null;
+let projectClips = [];
+let activeClipId = null;
+let editingProjectId = null;
 
 let currentAudioFile = null;
 let currentProsody = null;
@@ -32,6 +73,11 @@ let recordedChunks = [];
 let recordTimer = null;
 let recordSeconds = 0;
 let previewObjectUrl = null;
+
+async function init() {
+  await loadModelCatalog();
+  await refreshProjects();
+}
 
 async function loadModelCatalog() {
   try {
@@ -63,7 +109,204 @@ async function loadModelCatalog() {
   }
 }
 
-async function setAudioClip(fileOrBlob, fileName) {
+async function refreshProjects(selectId = null) {
+  projects = await listProjects();
+  if (projects.length === 0) {
+    const starter = await createProject({
+      name: "My Presentation",
+      context: "General spoken presentation",
+      asrModel: asrSelect.value,
+      llmModel: llmSelect.value
+    });
+    projects = [starter];
+  }
+
+  activeProjectId = selectId && projects.some((p) => p.id === selectId)
+    ? selectId
+    : activeProjectId && projects.some((p) => p.id === activeProjectId)
+      ? activeProjectId
+      : projects[0].id;
+
+  projectSelect.innerHTML = projects
+    .map(
+      (p) =>
+        `<option value="${escapeHtml(p.id)}" ${
+          p.id === activeProjectId ? "selected" : ""
+        }>${escapeHtml(p.name)}</option>`
+    )
+    .join("");
+
+  deleteProjectBtn.classList.toggle("hidden", projects.length <= 1);
+  await loadActiveProject();
+}
+
+async function loadActiveProject() {
+  const project = getActiveProject();
+  if (!project) {
+    activeProjectPanel.classList.add("hidden");
+    analyzeProjectBtn.disabled = true;
+    return;
+  }
+
+  activeProjectPanel.classList.remove("hidden");
+  activeProjectTitle.textContent = project.name;
+  activeProjectContext.textContent =
+    project.context || "No shared context set yet — click Edit Context to describe your audience and goal.";
+
+  if (project.asrModel) asrSelect.value = project.asrModel;
+  if (project.llmModel) llmSelect.value = project.llmModel;
+
+  projectClips = await listClipsByProject(project.id);
+  clipCount.textContent = String(projectClips.length);
+  analyzeProjectBtn.disabled = projectClips.length === 0;
+
+  renderClipsList();
+  renderProjectReport(project.projectAnalysis);
+}
+
+function getActiveProject() {
+  return projects.find((p) => p.id === activeProjectId) || null;
+}
+
+function renderClipsList() {
+  if (projectClips.length === 0) {
+    clipsList.innerHTML = `<p class="muted small">No clips in this project yet. Record or upload a clip below and click "Add Clip to Project".</p>`;
+    return;
+  }
+
+  clipsList.innerHTML = projectClips
+    .map((clip, idx) => {
+      const analyzedBadge = clip.analysis
+        ? `<span class="badge">Score ${clip.analysis.scores.overall}/100</span>`
+        : `<span class="badge subtle">Not analyzed</span>`;
+      const dur = clip.prosody?.durationSec ? `${clip.prosody.durationSec}s · ` : "";
+      const notes = clip.notes ? ` · ${escapeHtml(clip.notes)}` : "";
+      return `
+      <div class="clip-row ${clip.id === activeClipId ? "active" : ""}" data-clip-id="${escapeHtml(clip.id)}">
+        <div class="clip-info">
+          <div class="clip-title">${idx + 1}. ${escapeHtml(clip.title)}</div>
+          <div class="clip-meta">${dur}${(clip.size / 1024).toFixed(1)} KB${notes}</div>
+        </div>
+        <div class="clip-actions">
+          ${analyzedBadge}
+          <button type="button" class="btn btn-secondary btn-sm" data-action="inspect" data-id="${escapeHtml(clip.id)}">
+            ${clip.analysis ? "View" : "Load"}
+          </button>
+          <button type="button" class="btn btn-danger-outline btn-sm" data-action="remove" data-id="${escapeHtml(clip.id)}">
+            Remove
+          </button>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+projectSelect.addEventListener("change", async () => {
+  activeProjectId = projectSelect.value;
+  activeClipId = null;
+  resultsSection.classList.add("hidden");
+  await loadActiveProject();
+});
+
+newProjectBtn.addEventListener("click", () => {
+  editingProjectId = null;
+  projectNameInput.value = "";
+  projectContextInput.value = "";
+  projectForm.classList.remove("hidden");
+  projectNameInput.focus();
+});
+
+editProjectContextBtn.addEventListener("click", () => {
+  const project = getActiveProject();
+  if (!project) return;
+  editingProjectId = project.id;
+  projectNameInput.value = project.name;
+  projectContextInput.value = project.context || "";
+  projectForm.classList.remove("hidden");
+  projectNameInput.focus();
+});
+
+cancelProjectBtn.addEventListener("click", () => {
+  projectForm.classList.add("hidden");
+  editingProjectId = null;
+});
+
+projectForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = projectNameInput.value.trim();
+  if (!name) return;
+  const context = projectContextInput.value.trim();
+
+  if (editingProjectId) {
+    const existing = projects.find((p) => p.id === editingProjectId);
+    if (existing) {
+      await updateProject({
+        ...existing,
+        name,
+        context,
+        asrModel: asrSelect.value,
+        llmModel: llmSelect.value
+      });
+      projectForm.classList.add("hidden");
+      editingProjectId = null;
+      await refreshProjects(existing.id);
+      return;
+    }
+  }
+
+  const created = await createProject({
+    name,
+    context,
+    asrModel: asrSelect.value,
+    llmModel: llmSelect.value
+  });
+  projectForm.classList.add("hidden");
+  editingProjectId = null;
+  resultsSection.classList.add("hidden");
+  await refreshProjects(created.id);
+});
+
+deleteProjectBtn.addEventListener("click", async () => {
+  const project = getActiveProject();
+  if (!project || projects.length <= 1) return;
+  await deleteProject(project.id);
+  activeProjectId = null;
+  activeClipId = null;
+  resultsSection.classList.add("hidden");
+  await refreshProjects();
+});
+
+clipsList.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-action]");
+  if (!btn) return;
+  const clipId = btn.dataset.id;
+  const clip = projectClips.find((c) => c.id === clipId);
+  if (!clip) return;
+
+  if (btn.dataset.action === "remove") {
+    await deleteClip(clip.id);
+    if (activeClipId === clip.id) {
+      activeClipId = null;
+      resultsSection.classList.add("hidden");
+    }
+    await loadActiveProject();
+    return;
+  }
+
+  if (btn.dataset.action === "inspect") {
+    activeClipId = clip.id;
+    clipTitleInput.value = clip.title;
+    contextInput.value = clip.notes || "";
+    const file = new File([clip.blob], clip.fileName, { type: clip.mimeType });
+    await setAudioClip(file, clip.fileName, clip.prosody);
+    renderClipsList();
+    if (clip.analysis) {
+      renderResults(clip.analysis, clip.title);
+    }
+  }
+});
+
+async function setAudioClip(fileOrBlob, fileName, cachedProsody = undefined) {
   hideError();
   const file =
     fileOrBlob instanceof File
@@ -79,8 +322,10 @@ async function setAudioClip(fileOrBlob, fileName) {
   audioPreviewWrap.classList.remove("hidden");
 
   analyzeBtn.disabled = false;
+  saveClipBtn.disabled = !activeProjectId;
   audioMeta.textContent = `${file.name} (${(file.size / 1024).toFixed(1)} KB) — computing acoustic prosody...`;
-  currentProsody = await extractProsodyMetrics(file);
+  currentProsody =
+    cachedProsody !== undefined ? cachedProsody : await extractProsodyMetrics(file);
 
   if (currentProsody) {
     const pitchInfo =
@@ -121,7 +366,8 @@ recordBtn.addEventListener("click", async () => {
       const blob = new Blob(recordedChunks, {
         type: mediaRecorder.mimeType || "audio/webm"
       });
-      await setAudioClip(blob, "recorded-presentation.webm");
+      activeClipId = null;
+      await setAudioClip(blob, `clip-${projectClips.length + 1}.webm`);
     };
 
     mediaRecorder.start(250);
@@ -144,45 +390,194 @@ recordBtn.addEventListener("click", async () => {
 fileInput.addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
+  activeClipId = null;
   recordingStatus.textContent = "File loaded";
+  if (!clipTitleInput.value.trim()) {
+    clipTitleInput.value = file.name.replace(/\.[^.]+$/, "");
+  }
   await setAudioClip(file, file.name);
 });
+
+saveClipBtn.addEventListener("click", async () => {
+  if (!currentAudioFile || !activeProjectId) return;
+  hideError();
+  const title =
+    clipTitleInput.value.trim() ||
+    currentAudioFile.name.replace(/\.[^.]+$/, "") ||
+    `Clip ${projectClips.length + 1}`;
+  const saved = await addClipToProject({
+    projectId: activeProjectId,
+    title,
+    notes: contextInput.value.trim(),
+    fileName: currentAudioFile.name,
+    mimeType: currentAudioFile.type,
+    blob: currentAudioFile,
+    prosody: currentProsody
+  });
+  activeClipId = saved.id;
+  clipTitleInput.value = "";
+  contextInput.value = "";
+  analyzeStatus.textContent = `Saved "${saved.title}" to project.`;
+  await loadActiveProject();
+});
+
+async function analyzeClipRequest(file, prosody, combinedContext) {
+  const formData = new FormData();
+  formData.append("audio", file);
+  formData.append("asrModel", asrSelect.value);
+  formData.append("llmModel", llmSelect.value);
+  if (combinedContext) {
+    formData.append("context", combinedContext);
+  }
+  if (prosody) {
+    formData.append("prosody", JSON.stringify(prosody));
+  }
+
+  const res = await fetch("/api/analyze", {
+    method: "POST",
+    body: formData
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+function buildCombinedContext(project, clipNotes) {
+  const parts = [];
+  if (project?.name) parts.push(`Project: ${project.name}`);
+  if (project?.context) parts.push(`Project Context: ${project.context}`);
+  if (clipNotes) parts.push(`Clip Context: ${clipNotes}`);
+  return parts.join(" | ");
+}
 
 analyzeBtn.addEventListener("click", async () => {
   if (!currentAudioFile) return;
   hideError();
   analyzeBtn.disabled = true;
-  analyzeStatus.textContent = "Transcribing & analyzing with Workers AI...";
+  analyzeStatus.textContent = "Transcribing & analyzing clip with Workers AI...";
 
   try {
-    const formData = new FormData();
-    formData.append("audio", currentAudioFile);
-    formData.append("asrModel", asrSelect.value);
-    formData.append("llmModel", llmSelect.value);
-    if (contextInput.value.trim()) {
-      formData.append("context", contextInput.value.trim());
-    }
-    if (currentProsody) {
-      formData.append("prosody", JSON.stringify(currentProsody));
+    const project = getActiveProject();
+    const clipNotes = contextInput.value.trim();
+    const data = await analyzeClipRequest(
+      currentAudioFile,
+      currentProsody,
+      buildCombinedContext(project, clipNotes)
+    );
+
+    if (project) {
+      if (activeClipId) {
+        const existing = projectClips.find((c) => c.id === activeClipId);
+        if (existing) {
+          await updateClip({
+            ...existing,
+            title: clipTitleInput.value.trim() || existing.title,
+            notes: clipNotes,
+            analysis: data
+          });
+        }
+      } else {
+        const title =
+          clipTitleInput.value.trim() ||
+          currentAudioFile.name.replace(/\.[^.]+$/, "") ||
+          `Clip ${projectClips.length + 1}`;
+        const saved = await addClipToProject({
+          projectId: project.id,
+          title,
+          notes: clipNotes,
+          fileName: currentAudioFile.name,
+          mimeType: currentAudioFile.type,
+          blob: currentAudioFile,
+          prosody: currentProsody,
+          analysis: data
+        });
+        activeClipId = saved.id;
+      }
+      await loadActiveProject();
     }
 
-    const res = await fetch("/api/analyze", {
-      method: "POST",
-      body: formData
-    });
-
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || `Request failed (${res.status})`);
-    }
-
-    renderResults(data);
-    analyzeStatus.textContent = "Analysis complete";
+    renderResults(data, clipTitleInput.value.trim() || currentAudioFile.name);
+    analyzeStatus.textContent = "Clip analysis complete";
   } catch (err) {
     showError(err instanceof Error ? err.message : "Failed to analyze audio.");
     analyzeStatus.textContent = "";
   } finally {
     analyzeBtn.disabled = false;
+  }
+});
+
+analyzeProjectBtn.addEventListener("click", async () => {
+  const project = getActiveProject();
+  if (!project || projectClips.length === 0) return;
+
+  hideError();
+  analyzeProjectBtn.disabled = true;
+  analyzeBtn.disabled = true;
+
+  try {
+    const analyzedClips = [];
+    for (let i = 0; i < projectClips.length; i++) {
+      const clip = projectClips[i];
+      if (!clip.analysis) {
+        projectAnalyzeStatus.textContent = `Transcribing & analyzing clip ${i + 1} of ${projectClips.length}: "${clip.title}"...`;
+        const file = new File([clip.blob], clip.fileName, { type: clip.mimeType });
+        const analysis = await analyzeClipRequest(
+          file,
+          clip.prosody,
+          buildCombinedContext(project, clip.notes)
+        );
+        const updated = await updateClip({ ...clip, analysis });
+        analyzedClips.push(updated);
+      } else {
+        analyzedClips.push(clip);
+      }
+    }
+
+    projectAnalyzeStatus.textContent = `Synthesizing project-wide coaching across ${analyzedClips.length} clips...`;
+    const res = await fetch("/api/analyze-project", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        projectName: project.name,
+        projectContext: project.context,
+        llmModel: llmSelect.value,
+        clips: analyzedClips.map((c) => ({
+          title: c.title,
+          notes: c.notes,
+          transcript: c.analysis.transcript,
+          metrics: c.analysis.metrics,
+          prosody: c.analysis.prosody,
+          scores: c.analysis.scores,
+          issues: c.analysis.issues
+        }))
+      })
+    });
+
+    const report = await res.json();
+    if (!res.ok) {
+      throw new Error(report.error || `Project analysis failed (${res.status})`);
+    }
+
+    const updatedProject = await updateProject({
+      ...project,
+      asrModel: asrSelect.value,
+      llmModel: llmSelect.value,
+      projectAnalysis: report
+    });
+
+    projects = projects.map((p) => (p.id === updatedProject.id ? updatedProject : p));
+    projectClips = analyzedClips;
+    renderClipsList();
+    renderProjectReport(report);
+    projectAnalyzeStatus.textContent = "Project analysis complete";
+  } catch (err) {
+    showError(err instanceof Error ? err.message : "Project analysis failed.");
+    projectAnalyzeStatus.textContent = "";
+  } finally {
+    analyzeProjectBtn.disabled = projectClips.length === 0;
+    analyzeBtn.disabled = !currentAudioFile;
   }
 });
 
@@ -196,8 +591,72 @@ filterBar.addEventListener("click", (e) => {
   renderIssues();
 });
 
-function renderResults(data) {
+function renderProjectReport(report) {
+  if (!report) {
+    projectReportSection.classList.add("hidden");
+    return;
+  }
+
+  projectReportSection.classList.remove("hidden");
+  projectModelTag.textContent = report.models?.llm || llmSelect.value;
+  projectSummaryText.textContent = report.summary;
+
+  const scoreItems = [
+    ["Overall", report.scores.overall],
+    ["Fluency", report.scores.fluency],
+    ["Intonation", report.scores.intonation],
+    ["Word Choice", report.scores.wordChoice],
+    ["Pacing", report.scores.pacing]
+  ];
+
+  projectScoresGrid.innerHTML = scoreItems
+    .map(
+      ([label, val]) => `
+      <div class="score-tile">
+        <div class="label">${escapeHtml(label)}</div>
+        <div class="value">${val}<span class="muted small">/100</span></div>
+      </div>`
+    )
+    .join("");
+
+  const listHtml = (items) =>
+    items && items.length
+      ? `<ul>${items.map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul>`
+      : `<p class="muted small">None noted.</p>`;
+
+  const highlightsHtml =
+    report.clipHighlights && report.clipHighlights.length
+      ? `<ul>${report.clipHighlights
+          .map(
+            (h) =>
+              `<li><strong>${escapeHtml(h.clipTitle)}:</strong> ${escapeHtml(h.topFix)}</li>`
+          )
+          .join("")}</ul>`
+      : `<p class="muted small">No clip-specific highlights.</p>`;
+
+  projectDetailsGrid.innerHTML = `
+    <div class="detail-box">
+      <h3>Recurring Patterns</h3>
+      ${listHtml(report.recurringPatterns)}
+    </div>
+    <div class="detail-box">
+      <h3>Transitions & Narrative Flow</h3>
+      <p>${escapeHtml(report.transitionsFeedback)}</p>
+    </div>
+    <div class="detail-box">
+      <h3>Clip-by-Clip Top Fixes</h3>
+      ${highlightsHtml}
+    </div>
+    <div class="detail-box">
+      <h3>Prioritized Next Steps</h3>
+      ${listHtml(report.prioritizedActions)}
+    </div>
+  `;
+}
+
+function renderResults(data, titleLabel = "") {
   resultsSection.classList.remove("hidden");
+  activeClipHeading.textContent = titleLabel ? `— ${titleLabel}` : "";
   modelUsedTag.textContent = `${data.models.asr} + ${data.models.llm}`;
   summaryText.textContent = data.summary;
 
@@ -333,4 +792,4 @@ function escapeHtml(str) {
     .replaceAll("'", "&#39;");
 }
 
-loadModelCatalog();
+init();
