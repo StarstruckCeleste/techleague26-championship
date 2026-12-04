@@ -171,7 +171,7 @@ async function handleAnalyze(request: Request, env: Env): Promise<Response> {
         audioEntry.type || "audio/webm"
       ),
       Promise.all(
-        pdfInputs.map(({ file, label }) => extractScriptFromPdf(env, file, label))
+        pdfInputs.map(({ file, label }) => extractScriptFromPdf(file, label))
       )
     ]);
     context = [

@@ -2,6 +2,35 @@ import { describe, expect, it } from "vitest";
 import worker from "../src/index";
 import type { Env } from "../src/types";
 
+function createTextPdf(text: string): File {
+  const escapedText = text.replace(/[\\()]/g, "\\$&");
+  const content = escapedText
+    ? `BT /F1 18 Tf 72 720 Td (${escapedText}) Tj ET`
+    : "";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`
+  ];
+
+  let document = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(new TextEncoder().encode(document).length);
+    document += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xrefOffset = new TextEncoder().encode(document).length;
+  document += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  document += offsets
+    .slice(1)
+    .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+    .join("");
+  document += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+  return new File([document], "script.pdf", { type: "application/pdf" });
+}
+
 function createMockEnv(): Env {
   return {
     DEFAULT_ASR_MODEL: "@cf/deepgram/nova-3",
@@ -175,9 +204,6 @@ describe("Worker API routes", () => {
     env.AI = {
       run: async (model: string, input: unknown) => {
         calls.push({ model, input });
-        if (model === "@cf/google/gemma-4-26b-a4b-it") {
-          return { response: "Our product helps teams communicate clearly." };
-        }
         return originalRun(model as keyof AiModels, input as never);
       }
     } as unknown as Ai;
@@ -189,9 +215,7 @@ describe("Worker API routes", () => {
     );
     form.append(
       "projectScriptPdf",
-      new File(["%PDF-1.7\nPresentation script"], "script.pdf", {
-        type: "application/pdf"
-      })
+      createTextPdf("Our product helps teams communicate clearly.")
     );
 
     const res = await worker.fetch(
@@ -203,13 +227,15 @@ describe("Worker API routes", () => {
     );
 
     expect(res.status).toBe(200);
-    expect(calls.some((call) => call.model === "@cf/google/gemma-4-26b-a4b-it")).toBe(true);
     const coachingCall = calls.find(
       (call) => call.model === "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
     );
     expect(JSON.stringify(coachingCall?.input)).toContain(
       "Our product helps teams communicate clearly."
     );
+    expect(
+      calls.some((call) => call.model === "@cf/google/gemma-4-26b-a4b-it")
+    ).toBe(false);
   });
 
   it("rejects empty or missing audio uploads", async () => {

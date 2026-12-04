@@ -75,6 +75,12 @@ function createAccountEnv() {
           if (sql.includes("FROM clips")) {
             const clip = clips.get(String(values[0]));
             if (!clip || clip.user_id !== values[1]) return null;
+            if (sql.includes("audio_key") && sql.includes("script_pdf_key")) {
+              return {
+                audio_key: clip.audio_key,
+                script_pdf_key: clip.script_pdf_key
+              } as T;
+            }
             if (sql.includes("audio_key")) {
               return {
                 audio_key: clip.audio_key,
@@ -179,6 +185,12 @@ function createAccountEnv() {
               }
             }
           }
+          if (sql.startsWith("DELETE FROM clips")) {
+            const clip = clips.get(String(values[0]));
+            if (clip && clip.user_id === values[1]) {
+              clips.delete(String(values[0]));
+            }
+          }
           return { success: true };
         }
       };
@@ -194,8 +206,10 @@ function createAccountEnv() {
       const blob = storedAudio.get(key);
       return blob ? { body: blob.stream(), httpMetadata: { contentType: "application/pdf" } } : null;
     },
-    async delete(key: string) {
-      storedAudio.delete(key);
+    async delete(keys: string | string[]) {
+      for (const key of Array.isArray(keys) ? keys : [keys]) {
+        storedAudio.delete(key);
+      }
     }
   };
 
@@ -206,7 +220,7 @@ function createAccountEnv() {
     AI: { run: async () => ({}) }
   } as unknown as Env;
 
-  return { env, clips };
+  return { env, clips, storedAudio };
 }
 
 describe("Cloud account audio storage", () => {
@@ -308,7 +322,7 @@ describe("Cloud account audio storage", () => {
   });
 
   it("stores project and clip script PDFs and rejects non-PDF uploads", async () => {
-    const { env, clips } = createAccountEnv();
+    const { env, clips, storedAudio } = createAccountEnv();
     const invalidForm = new FormData();
     invalidForm.append(
       "scriptPdf",
@@ -414,5 +428,24 @@ describe("Cloud account audio storage", () => {
     };
     expect(projectData.projects[0].scriptPdfAvailable).toBe(true);
     expect(projectData.projects[0].clips[0].scriptPdfAvailable).toBe(true);
+
+    const savedClip = clips.get(clip.id);
+    const clipObjectKeys = [savedClip?.audio_key, savedClip?.script_pdf_key].filter(
+      (key): key is string => Boolean(key)
+    );
+    expect(clipObjectKeys).toHaveLength(2);
+
+    const clipDelete = await worker.fetch(
+      new Request(`https://example.com/api/clips/${clip.id}`, {
+        method: "DELETE",
+        headers: { Cookie: "vc_session=test-token" }
+      }),
+      env
+    );
+    expect(clipDelete.status).toBe(200);
+    expect(clips.has(clip.id)).toBe(false);
+    for (const key of clipObjectKeys) {
+      expect(storedAudio.has(key)).toBe(false);
+    }
   });
 });

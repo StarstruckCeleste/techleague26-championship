@@ -44,6 +44,7 @@ const asrSelect = document.getElementById("asrSelect");
 const llmSelect = document.getElementById("llmSelect");
 const saveClipBtn = document.getElementById("saveClipBtn");
 const saveClipPdfBtn = document.getElementById("saveClipPdfBtn");
+const clearClipBtn = document.getElementById("clearClipBtn");
 const analyzeBtn = document.getElementById("analyzeBtn");
 const analyzeStatus = document.getElementById("analyzeStatus");
 const errorBanner = document.getElementById("errorBanner");
@@ -304,8 +305,8 @@ async function loadActiveProject() {
     ? project.clips || []
     : await listClipsByProject(project.id);
   clipStorageLabel.textContent = currentUser
-    ? "Audio and project data stored in your cloud account"
-    : "Stored locally in your browser (IndexedDB)";
+    ? "Projects, audio clips, and script PDFs are saved in your cloud account"
+    : "Guest projects, audio, and script PDFs are stored in this browser (IndexedDB)";
   clipCount.textContent = String(projectClips.length);
   analyzeProjectBtn.disabled = projectClips.length === 0;
 
@@ -536,19 +537,11 @@ clipsList.addEventListener("click", async (e) => {
   if (!clip) return;
 
   if (btn.dataset.action === "remove") {
-    if (currentUser) {
-      await fetch(`/api/clips/${encodeURIComponent(clip.id)}`, { method: "DELETE" });
-      await refreshProjects(activeProjectId);
-    } else {
-      await deleteClip(clip.id);
-      await loadActiveProject();
-    }
-    if (activeClipId === clip.id) {
-      activeClipId = null;
-      clipScriptPdfInput.value = "";
-      clipScriptPdfStatus.textContent = "No clip script PDF selected.";
-      saveClipPdfBtn.disabled = true;
-      resultsSection.classList.add("hidden");
+    try {
+      await deleteSavedClip(clip);
+      if (activeClipId === clip.id) clearClipEditor();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : "Could not remove this clip.");
     }
     return;
   }
@@ -585,6 +578,55 @@ clipsList.addEventListener("click", async (e) => {
       showError(err instanceof Error ? err.message : "Could not load this clip.");
     }
   }
+});
+
+async function deleteSavedClip(clip) {
+  if (currentUser) {
+    const res = await fetch(`/api/clips/${encodeURIComponent(clip.id)}`, {
+      method: "DELETE"
+    });
+    if (!res.ok) {
+      const data = await res.json();
+      throw new Error(data.error || `Clip removal failed (${res.status})`);
+    }
+    await refreshProjects(activeProjectId);
+  } else {
+    await deleteClip(clip.id);
+    await loadActiveProject();
+  }
+}
+
+function clearClipEditor() {
+  activeClipId = null;
+  currentAudioFile = null;
+  currentProsody = null;
+  currentIssues = [];
+  clipTitleInput.value = "";
+  contextInput.value = "";
+  clipScriptPdfInput.value = "";
+  clipScriptPdfStatus.textContent = "No clip script PDF selected.";
+  saveClipBtn.disabled = true;
+  saveClipPdfBtn.disabled = true;
+  analyzeBtn.disabled = true;
+  audioPlayer.pause();
+  audioPlayer.removeAttribute("src");
+  audioPlayer.load();
+  audioPreviewWrap.classList.add("hidden");
+  audioMeta.textContent = "";
+  fileInput.value = "";
+  recordingStatus.textContent = "Idle";
+  if (previewObjectUrl) {
+    URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = null;
+  }
+  resultsSection.classList.add("hidden");
+  analyzeStatus.textContent = "";
+  renderClipsList();
+}
+
+clearClipBtn.addEventListener("click", () => {
+  hideError();
+  clearClipEditor();
 });
 
 async function setAudioClip(fileOrBlob, fileName, cachedProsody = undefined) {
@@ -628,6 +670,7 @@ recordBtn.addEventListener("click", async () => {
     return;
   }
 
+  clearClipBtn.disabled = true;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     recordedChunks = [];
@@ -642,6 +685,7 @@ recordBtn.addEventListener("click", async () => {
       stream.getTracks().forEach((t) => t.stop());
       recordBtn.textContent = "Start Recording";
       recordBtn.classList.remove("recording");
+      clearClipBtn.disabled = false;
       recordingStatus.textContent = "Clip ready";
 
       const blob = new Blob(recordedChunks, {
@@ -663,6 +707,7 @@ recordBtn.addEventListener("click", async () => {
       recordingStatus.textContent = `Recording ${recordSeconds}s...`;
     }, 1000);
   } catch (err) {
+    clearClipBtn.disabled = false;
     showError(
       err instanceof Error
         ? `Microphone access failed: ${err.message}`

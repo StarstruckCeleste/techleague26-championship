@@ -18,7 +18,7 @@ VoiceCritic is a browser-based presentation practice and speech-coaching app. Re
 1. The browser measures acoustic features such as pitch variation and speaking-to-silence ratio.
 2. Workers AI transcribes speech and provides word-level timing.
 3. Deterministic analysis measures pace, fillers, repetitions, and pauses.
-4. If a PDF script is attached, Gemma 4 extracts its text and adds it to the coaching context.
+4. If a PDF script is attached, the Worker extracts its selectable text and adds it to the coaching context.
 5. A coaching model returns scores, strengths, and timestamped suggestions.
 
 The app defaults to Deepgram Nova-3 for transcription and Llama 3.3 for coaching. Whisper Large v3 Turbo and additional coaching models can be selected in the interface.
