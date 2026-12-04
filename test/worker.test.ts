@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+import worker from "../src/index";
+import type { Env } from "../src/types";
+
+function createMockEnv(): Env {
+  return {
+    DEFAULT_ASR_MODEL: "@cf/deepgram/nova-3",
+    DEFAULT_LLM_MODEL: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    ASSETS: {
+      fetch: async () => new Response("Not found", { status: 404 })
+    } as unknown as Fetcher,
+    AI: {
+      run: async (model: string) => {
+        if (model === "@cf/deepgram/nova-3") {
+          return {
+            results: {
+              channels: [
+                {
+                  alternatives: [
+                    {
+                      transcript: "Um hello world, I I think this is basically great.",
+                      words: [
+                        { word: "um", punctuated_word: "Um", start: 0.1, end: 0.3, confidence: 0.9 },
+                        { word: "hello", punctuated_word: "hello", start: 0.35, end: 0.6, confidence: 0.99 },
+                        { word: "world", punctuated_word: "world,", start: 0.62, end: 0.9, confidence: 0.99 },
+                        { word: "i", punctuated_word: "I", start: 1.0, end: 1.1, confidence: 0.95 },
+                        { word: "i", punctuated_word: "I", start: 1.15, end: 1.25, confidence: 0.95 },
+                        { word: "think", punctuated_word: "think", start: 1.3, end: 1.5, confidence: 0.98 },
+                        { word: "this", punctuated_word: "this", start: 1.55, end: 1.7, confidence: 0.98 },
+                        { word: "is", punctuated_word: "is", start: 1.72, end: 1.85, confidence: 0.98 },
+                        { word: "basically", punctuated_word: "basically", start: 1.9, end: 2.3, confidence: 0.97 },
+                        { word: "great", punctuated_word: "great.", start: 2.35, end: 2.7, confidence: 0.99 }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          };
+        }
+
+        return {
+          response: {
+            scores: {
+              overall: 76,
+              fluency: 66,
+              intonation: 78,
+              wordChoice: 74,
+              pacing: 86
+            },
+            summary: "Good energy, reduce fillers and tighten phrasing.",
+            strengths: ["Good speaking pace"],
+            issues: [
+              {
+                category: "word_choice",
+                severity: "medium",
+                startSec: 1.5,
+                endSec: 2.7,
+                excerpt: "I think this is basically great.",
+                explanation: "Filler adverb 'basically' and hedging 'I think' soften impact.",
+                suggestion: "State directly: 'This solves the core bottleneck.'"
+              }
+            ]
+          }
+        };
+      }
+    } as unknown as Ai
+  };
+}
+
+describe("Worker API routes", () => {
+  it("returns health and model catalog", async () => {
+    const env = createMockEnv();
+
+    const healthRes = await worker.fetch(
+      new Request("https://example.com/api/health"),
+      env
+    );
+    expect(healthRes.status).toBe(200);
+    const health = (await healthRes.json()) as { ok: boolean };
+    expect(health.ok).toBe(true);
+
+    const modelsRes = await worker.fetch(
+      new Request("https://example.com/api/models"),
+      env
+    );
+    expect(modelsRes.status).toBe(200);
+    const models = (await modelsRes.json()) as { asr: unknown[]; llm: unknown[] };
+    expect(models.asr.length).toBeGreaterThanOrEqual(2);
+    expect(models.llm.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("analyzes uploaded audio via Workers AI binding", async () => {
+    const env = createMockEnv();
+    const form = new FormData();
+    form.append(
+      "audio",
+      new File([new Uint8Array([1, 2, 3, 4])], "clip.webm", { type: "audio/webm" })
+    );
+    form.append("context", "Demo pitch");
+
+    const res = await worker.fetch(
+      new Request("https://example.com/api/analyze", {
+        method: "POST",
+        body: form
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      metrics: { fillerCount: number; repetitionCount: number };
+      issues: Array<{ category: string }>;
+    };
+    expect(body.metrics.fillerCount).toBe(1);
+    expect(body.metrics.repetitionCount).toBe(1);
+    expect(body.issues.some((i) => i.category === "word_choice")).toBe(true);
+    expect(body.issues.some((i) => i.category === "stuttering")).toBe(true);
+  });
+
+  it("rejects empty or missing audio uploads", async () => {
+    const env = createMockEnv();
+    const form = new FormData();
+    const res = await worker.fetch(
+      new Request("https://example.com/api/analyze", {
+        method: "POST",
+        body: form
+      }),
+      env
+    );
+    expect(res.status).toBe(400);
+  });
+});

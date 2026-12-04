@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Presentation Speech Analyzer — Cloudflare Workers AI</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div>
+          <span class="badge">Cloudflare Workers AI</span>
+          <h1>Presentation Speech Analyzer</h1>
+          <p class="subtitle">
+            Pinpoint intonation drops, stuttering, filler words, pacing spikes, and weak phrasing with timestamped coaching.
+          </p>
+        </div>
+      </header>
+
+      <main class="layout">
+        <section class="card capture-card">
+          <h2>1. Record or Upload Presentation Clip</h2>
+
+          <div class="capture-actions">
+            <button id="recordBtn" class="btn btn-primary" type="button">
+              Start Recording
+            </button>
+            <label class="btn btn-secondary file-label">
+              Upload Audio File
+              <input
+                id="fileInput"
+                type="file"
+                accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg,.flac"
+                hidden
+              />
+            </label>
+            <span id="recordingStatus" class="status-pill muted">Idle</span>
+          </div>
+
+          <div id="audioPreviewWrap" class="audio-preview hidden">
+            <audio id="audioPlayer" controls></audio>
+            <div id="audioMeta" class="audio-meta"></div>
+          </div>
+
+          <div class="form-grid">
+            <label class="field">
+              <span>Presentation Context (optional)</span>
+              <input
+                id="contextInput"
+                type="text"
+                placeholder="e.g., 3-minute product demo pitch to technical judges"
+              />
+            </label>
+
+            <label class="field">
+              <span>Speech-to-Text Model (ASR)</span>
+              <select id="asrSelect">
+                <option value="@cf/deepgram/nova-3">Deepgram Nova-3 (Recommended)</option>
+                <option value="@cf/openai/whisper-large-v3-turbo">Whisper Large v3 Turbo</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Coaching Model (LLM)</span>
+              <select id="llmSelect">
+                <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">
+                  Llama 3.3 70B Instruct FP8 Fast (Recommended)
+                </option>
+                <option value="@cf/meta/llama-4-scout-17b-16e-instruct">
+                  Llama 4 Scout 17B 16E Instruct
+                </option>
+                <option value="@cf/qwen/qwen3-30b-a3b-fp8">
+                  Qwen 3 30B A3B FP8
+                </option>
+              </select>
+            </label>
+          </div>
+
+          <div class="submit-row">
+            <button id="analyzeBtn" class="btn btn-accent" type="button" disabled>
+              Analyze Presentation
+            </button>
+            <span id="analyzeStatus" class="muted"></span>
+          </div>
+
+          <div id="errorBanner" class="error-banner hidden" role="alert"></div>
+        </section>
+
+        <section id="resultsSection" class="results hidden">
+          <section class="card scores-card">
+            <div class="scores-header">
+              <h2>2. Delivery Scorecard</h2>
+              <span id="modelUsedTag" class="badge subtle"></span>
+            </div>
+            <p id="summaryText" class="summary-text"></p>
+            <div id="scoresGrid" class="scores-grid"></div>
+            <div id="telemetryRow" class="telemetry-row"></div>
+            <div id="strengthsWrap" class="strengths-wrap"></div>
+          </section>
+
+          <section class="card issues-card">
+            <div class="issues-header">
+              <h2>3. Timestamped Fixes</h2>
+              <div id="filterBar" class="filter-bar">
+                <button class="chip active" data-filter="all" type="button">All</button>
+                <button class="chip" data-filter="intonation" type="button">Intonation</button>
+                <button class="chip" data-filter="stuttering" type="button">Stuttering</button>
+                <button class="chip" data-filter="filler" type="button">Fillers</button>
+                <button class="chip" data-filter="word_choice" type="button">Word Choice</button>
+                <button class="chip" data-filter="pacing" type="button">Pacing</button>
+              </div>
+            </div>
+            <div id="issuesList" class="issues-list"></div>
+          </section>
+
+          <section class="card transcript-card">
+            <h2>4. Interactive Transcript</h2>
+            <p class="muted small">Click any word to jump the audio player to that moment.</p>
+            <div id="transcriptFlow" class="transcript-flow"></div>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

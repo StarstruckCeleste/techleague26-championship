@@ -1,0 +1,43 @@
+# VoiceCritic (Powered by Cloudflare Workers)
+
+A deploy-ready Cloudflare Workers + Workers AI base template for analyzing spoken presentation clips and pinpointing timestamped improvements across **intonation**, **stuttering**, **filler words**, **word choice**, and **pacing**.
+
+## Architecture & Workers AI Models
+
+1. **Client Acoustic Prosody (`public/prosody.js`)**
+   - Uses the Web Audio API (`AudioContext`) in the browser to measure pitch variation ($F_0$ mean, std dev, range), monotone windows, energy variance, and speaking-to-silence ratio directly from the audio waveform.
+2. **Speech-to-Text on Workers AI (`src/index.ts`)**
+   - **`@cf/deepgram/nova-3`** *(default)*: Word-level timestamps, confidence scores, punctuation, and `filler_words: true` to retain `"um"`, `"uh"`, and restarts.
+   - **`@cf/openai/whisper-large-v3-turbo`** *(selectable)*: Multilingual transcription with VAD filtering.
+3. **Deterministic Disfluency Telemetry (`src/analysis.ts`)**
+   - Detects vocal fillers, immediate word/phrase repetitions (stutters), partial-word restarts, mid-sentence hesitations, and WPM pacing.
+4. **Coaching Critique on Workers AI (`src/analysis.ts`)**
+   - **`@cf/meta/llama-3.3-70b-instruct-fp8-fast`** *(default)*, **`@cf/meta/llama-4-scout-17b-16e-instruct`**, or **`@cf/qwen/qwen3-30b-a3b-fp8`** via JSON-schema structured output to generate timestamped fixes and rewrite suggestions.
+
+> Browse available models in your Cloudflare dashboard under **AI → Workers AI → Models** or via `GET /api/models`.
+
+## Local Development
+
+```bash
+npm install
+npm run cf-typegen
+npm run dev
+```
+
+> **Note:** Workers AI (`env.AI`) executes remotely on Cloudflare's GPU network even during `wrangler dev`, so you must authenticate first with `npx wrangler login`.
+
+## Verification
+
+```bash
+npm run typecheck
+npm test
+```
+
+## Deploy to Cloudflare Workers
+
+```bash
+npx wrangler login
+npm run deploy
+```
+
+If you have multiple Cloudflare accounts, set `CLOUDFLARE_ACCOUNT_ID` or add `"account_id": "<your-account-id>"` to `wrangler.jsonc`.
