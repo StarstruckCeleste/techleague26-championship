@@ -118,6 +118,56 @@ describe("Worker API routes", () => {
     expect(body.issues.some((i) => i.category === "stuttering")).toBe(true);
   });
 
+  it("streams audio with a content type to both transcription models", async () => {
+    for (const model of [
+      "@cf/deepgram/nova-3",
+      "@cf/openai/whisper-large-v3-turbo"
+    ]) {
+      const env = createMockEnv();
+      const capturedInputs: Array<Record<string, unknown>> = [];
+      const originalRun = env.AI.run.bind(env.AI);
+      env.AI = {
+        run: async (calledModel: string, input: Record<string, unknown>) => {
+          if (calledModel === model) {
+            capturedInputs.push(input);
+            if (calledModel === "@cf/openai/whisper-large-v3-turbo") {
+              return { text: "Hello there." };
+            }
+          }
+          return originalRun(calledModel as keyof AiModels, input as never);
+        }
+      } as unknown as Ai;
+
+      const form = new FormData();
+      form.append("asrModel", model);
+      form.append(
+        "audio",
+        new File([new Uint8Array([1, 2, 3, 4])], "clip.webm", {
+          type: "audio/webm"
+        })
+      );
+      const res = await worker.fetch(
+        new Request("https://example.com/api/analyze", {
+          method: "POST",
+          body: form
+        }),
+        env
+      );
+
+      expect(res.status).toBe(200);
+      expect(capturedInputs).toHaveLength(1);
+      const audio = capturedInputs[0].audio as {
+        body: ReadableStream<Uint8Array>;
+        contentType: string;
+      };
+      expect(audio.body).toBeInstanceOf(ReadableStream);
+      expect(
+        Array.from(new Uint8Array(await new Response(audio.body).arrayBuffer()))
+      ).toEqual([1, 2, 3, 4]);
+      expect(audio.contentType).toBe("audio/webm");
+    }
+  });
+
   it("extracts uploaded PDF scripts and includes them in speech analysis context", async () => {
     const env = createMockEnv();
     const calls: Array<{ model: string; input: unknown }> = [];

@@ -1,7 +1,6 @@
 import {
   ANALYSIS_JSON_SCHEMA,
   PROJECT_ANALYSIS_JSON_SCHEMA,
-  arrayBufferToBase64,
   buildCoachingMessages,
   buildProjectCoachingMessages,
   buildTimestampedTranscript,
@@ -41,15 +40,17 @@ function parseProsody(raw: unknown): ProsodyMetrics | null {
 async function transcribeWithWorkersAi(
   env: Env,
   asrModel: string,
-  audioBuffer: ArrayBuffer,
+  audioBody: ReadableStream<Uint8Array>,
   contentType: string
 ): Promise<{ transcript: string; words: TranscriptWord[] }> {
+  const audio = {
+    body: audioBody,
+    contentType: contentType || "audio/webm"
+  };
+
   if (asrModel === "@cf/deepgram/nova-3") {
     const raw = await env.AI.run("@cf/deepgram/nova-3" as keyof AiModels, {
-      audio: {
-        body: audioBuffer,
-        contentType: contentType || "audio/webm"
-      },
+      audio,
       smart_format: true,
       punctuate: true,
       filler_words: true,
@@ -59,9 +60,8 @@ async function transcribeWithWorkersAi(
   }
 
   // @cf/openai/whisper-large-v3-turbo (or other Whisper variants)
-  const base64Audio = arrayBufferToBase64(audioBuffer);
   const raw = await env.AI.run(asrModel as keyof AiModels, {
-    audio: base64Audio,
+    audio,
     task: "transcribe",
     vad_filter: true
   } as never);
@@ -163,9 +163,13 @@ async function handleAnalyze(request: Request, env: Env): Promise<Response> {
       pdfInputs.push({ file: entry, label });
     }
 
-    const buffer = await audioEntry.arrayBuffer();
     const [asrResult, extractedScripts] = await Promise.all([
-      transcribeWithWorkersAi(env, asrModel, buffer, audioEntry.type || "audio/webm"),
+      transcribeWithWorkersAi(
+        env,
+        asrModel,
+        audioEntry.stream(),
+        audioEntry.type || "audio/webm"
+      ),
       Promise.all(
         pdfInputs.map(({ file, label }) => extractScriptFromPdf(env, file, label))
       )

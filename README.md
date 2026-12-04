@@ -1,55 +1,77 @@
-# VoiceCritic (Powered by Cloudflare Workers)
+# VoiceCritic
 
-A deploy-ready Cloudflare Workers + Workers AI base template for analyzing spoken presentation clips and pinpointing timestamped improvements across **intonation**, **stuttering**, **filler words**, **word choice**, and **pacing**.
+VoiceCritic is a browser-based presentation practice and speech-coaching app. Record or upload short speech clips, organize them into projects, and get timestamped feedback on delivery, pacing, word choice, fillers, and stuttering.
 
-## Architecture & Workers AI Models
+**Try it:** [voicecritic.starstruckceleste-5db.workers.dev](https://voicecritic.starstruckceleste-5db.workers.dev)
 
-1. **Client Acoustic Prosody (`public/prosody.js`)**
-   - Uses the Web Audio API (`AudioContext`) in the browser to measure pitch variation ($F_0$ mean, std dev, range), monotone windows, energy variance, and speaking-to-silence ratio directly from the audio waveform.
-2. **Speech-to-Text on Workers AI (`src/index.ts`)**
-   - **`@cf/deepgram/nova-3`** *(default)*: Word-level timestamps, confidence scores, punctuation, and `filler_words: true` to retain `"um"`, `"uh"`, and restarts.
-   - **`@cf/openai/whisper-large-v3-turbo`** *(selectable)*: Multilingual transcription with VAD filtering.
-3. **Deterministic Disfluency Telemetry (`src/analysis.ts`)**
-   - Detects vocal fillers, immediate word/phrase repetitions (stutters), partial-word restarts, mid-sentence hesitations, and WPM pacing.
-4. **Script PDF Extraction on Workers AI (`src/pdf.ts`)**
-   - Optional project and clip scripts can be uploaded as PDF files (up to 10 MB).
-   - **`@cf/google/gemma-4-26b-a4b-it`** extracts script text from each PDF; the extracted text is added as context for speech coaching.
-5. **Coaching Critique on Workers AI (`src/analysis.ts`)**
-   - **`@cf/meta/llama-3.3-70b-instruct-fp8-fast`** *(default)*, **`@cf/meta/llama-4-scout-17b-16e-instruct`**, or **`@cf/qwen/qwen3-30b-a3b-fp8`** via JSON-schema structured output to generate timestamped fixes and rewrite suggestions.
+## What it does
 
-> Browse available models in your Cloudflare dashboard under **AI → Workers AI → Models** or via `GET /api/models`.
+- Record audio in the browser or upload an existing clip.
+- Group clips into projects with shared presentation context.
+- Attach an optional PDF script to a project or an individual clip. PDF scripts are limited to 10 MB.
+- Analyze a clip or synthesize a coaching report across a project.
+- Review a transcript, speech metrics, scores, and timestamped suggestions.
+- Use the app as a guest with browser-local storage, or create an account to save projects and clips in the cloud.
 
-## Local Development
+## How analysis works
+
+1. The browser measures acoustic features such as pitch variation and speaking-to-silence ratio.
+2. Workers AI transcribes speech and provides word-level timing.
+3. Deterministic analysis measures pace, fillers, repetitions, and pauses.
+4. If a PDF script is attached, Gemma 4 extracts its text and adds it to the coaching context.
+5. A coaching model returns scores, strengths, and timestamped suggestions.
+
+The app defaults to Deepgram Nova-3 for transcription and Llama 3.3 for coaching. Whisper Large v3 Turbo and additional coaching models can be selected in the interface.
+
+## Technology
+
+- **Frontend:** HTML, CSS, and JavaScript; Web Audio API for browser-side prosody analysis
+- **API and hosting:** Cloudflare Workers and Workers AI
+- **Account data:** Cloudflare D1
+- **Uploaded audio and PDFs:** private Cloudflare R2 bucket
+- **Tests:** Vitest; TypeScript type checking
+
+Guest projects and files remain in IndexedDB in the browser. For signed-in accounts, D1 stores project and clip metadata, while R2 stores audio and PDF contents. File routes require authentication.
+
+## Run locally
+
+### Prerequisites
+
+- Node.js and npm
+- A Cloudflare account with Workers AI available
+- Cloudflare R2 enabled, plus the configured R2 bucket
+- The configured D1 database
+
+### Setup
 
 ```bash
 npm install
-npm run cf-typegen
+npx wrangler login
 npx wrangler r2 bucket create voicecritic-audio
 npx wrangler d1 migrations apply voicecritic-db --local
 npm run dev
 ```
 
-> **Note:** Workers AI (`env.AI`) executes remotely on Cloudflare's GPU network even during `wrangler dev`, so you must authenticate first with `npx wrangler login`.
+Workers AI requests run on Cloudflare, including when using `wrangler dev`, so authenticate with Wrangler before testing analysis. If the bucket already exists, skip the bucket-creation command.
 
-Signed-in projects and clip metadata are stored in D1. Uploaded audio and
-script PDF files are stored privately in the `voicecritic-audio` R2 bucket and
-are only served to the owning account. Create that bucket before deploying, and
-apply D1 migrations to the remote database with
-`npx wrangler d1 migrations apply voicecritic-db --remote`.
-Guest projects, script PDFs, and audio remain local in browser IndexedDB.
+The Cloudflare account, D1 database, R2 bucket name, and default models are configured in `wrangler.jsonc`. Update those values for your own Cloudflare setup.
 
-## Verification
+## Deploy
+
+Enable R2 in your Cloudflare account and make sure the bucket name in `wrangler.jsonc` matches the bucket you create. Then apply the schema and deploy:
+
+```bash
+npx wrangler login
+npx wrangler r2 bucket create voicecritic-audio
+npx wrangler d1 migrations apply voicecritic-db --remote
+npm run deploy
+```
+
+If the bucket already exists, omit `wrangler r2 bucket create`. If you use multiple Cloudflare accounts, set `CLOUDFLARE_ACCOUNT_ID` or configure `account_id` in `wrangler.jsonc`.
+
+## Verify
 
 ```bash
 npm run typecheck
 npm test
 ```
-
-## Deploy to Cloudflare Workers
-
-```bash
-npx wrangler login
-npm run deploy
-```
-
-If you have multiple Cloudflare accounts, set `CLOUDFLARE_ACCOUNT_ID` or add `"account_id": "<your-account-id>"` to `wrangler.jsonc`.
