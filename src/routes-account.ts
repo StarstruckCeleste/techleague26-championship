@@ -7,6 +7,7 @@ import {
   sessionCookieHeader,
   verifyPassword
 } from "./auth";
+import { validateScriptPdf } from "./pdf";
 import type { Env } from "./types";
 
 function parseJsonSafe(raw: string | null): unknown {
@@ -134,7 +135,7 @@ export async function handleAccountRoutes(
 
     if (path === "/api/projects" && method === "GET") {
       const projRows = await env.DB.prepare(
-        `SELECT id, name, context, asr_model, llm_model, project_analysis_json, created_at, updated_at
+        `SELECT id, name, context, script, script_pdf_key, script_pdf_name, asr_model, llm_model, project_analysis_json, created_at, updated_at
          FROM projects WHERE user_id = ? ORDER BY updated_at DESC`
       )
         .bind(user.id)
@@ -142,6 +143,9 @@ export async function handleAccountRoutes(
           id: string;
           name: string;
           context: string;
+          script: string;
+          script_pdf_key: string | null;
+          script_pdf_name: string | null;
           asr_model: string;
           llm_model: string;
           project_analysis_json: string | null;
@@ -150,7 +154,7 @@ export async function handleAccountRoutes(
         }>();
 
       const clipRows = await env.DB.prepare(
-        `SELECT id, project_id, title, notes, file_name, mime_type, size, audio_key, prosody_json, analysis_json, created_at
+        `SELECT id, project_id, title, notes, script, script_pdf_key, script_pdf_name, file_name, mime_type, size, audio_key, prosody_json, analysis_json, created_at
          FROM clips WHERE user_id = ? ORDER BY created_at ASC`
       )
         .bind(user.id)
@@ -159,6 +163,9 @@ export async function handleAccountRoutes(
           project_id: string;
           title: string;
           notes: string;
+          script: string;
+          script_pdf_key: string | null;
+          script_pdf_name: string | null;
           file_name: string;
           mime_type: string;
           size: number;
@@ -176,6 +183,9 @@ export async function handleAccountRoutes(
           projectId: c.project_id,
           title: c.title,
           notes: c.notes,
+          script: c.script,
+          scriptPdfAvailable: Boolean(c.script_pdf_key),
+          scriptPdfName: c.script_pdf_name,
           fileName: c.file_name,
           mimeType: c.mime_type,
           size: c.size,
@@ -191,6 +201,9 @@ export async function handleAccountRoutes(
         id: p.id,
         name: p.name,
         context: p.context,
+        script: p.script,
+        scriptPdfAvailable: Boolean(p.script_pdf_key),
+        scriptPdfName: p.script_pdf_name,
         asrModel: p.asr_model,
         llmModel: p.llm_model,
         projectAnalysis: parseJsonSafe(p.project_analysis_json),
@@ -203,111 +216,356 @@ export async function handleAccountRoutes(
     }
 
     if (path === "/api/projects" && method === "POST") {
-      const body = (await request.json()) as {
+      let body: {
         name?: string;
         context?: string;
+        script?: string;
         asrModel?: string;
         llmModel?: string;
       };
+      let scriptPdf: File | null = null;
+      if ((request.headers.get("content-type") || "").includes("multipart/form-data")) {
+        const form = await request.formData();
+        body = {
+          name: form.get("name")?.toString(),
+          context: form.get("context")?.toString(),
+          script: form.get("script")?.toString(),
+          asrModel: form.get("asrModel")?.toString(),
+          llmModel: form.get("llmModel")?.toString()
+        };
+        const pdfEntry = form.get("scriptPdf");
+        if (pdfEntry !== null) {
+          if (!(pdfEntry instanceof File)) {
+            return Response.json(
+              { error: "The project script must be uploaded as a PDF file." },
+              { status: 400 }
+            );
+          }
+          const validationError = await validateScriptPdf(pdfEntry);
+          if (validationError) {
+            return Response.json({ error: validationError }, { status: 400 });
+          }
+          scriptPdf = pdfEntry;
+        }
+      } else {
+        body = (await request.json()) as typeof body;
+      }
+
       const name = body.name?.trim() || "Untitled Project";
       const id = crypto.randomUUID();
       const now = Date.now();
+      const bucket = env.AUDIO_BUCKET;
+      if (scriptPdf && !bucket) {
+        return Response.json(
+          { error: "Cloud file storage is not configured." },
+          { status: 503 }
+        );
+      }
+      const scriptPdfKey = scriptPdf
+        ? `users/${user.id}/projects/${id}/script-${crypto.randomUUID()}.pdf`
+        : null;
+      if (scriptPdf && scriptPdfKey) {
+        if (!bucket) {
+          return Response.json(
+            { error: "Cloud file storage is not configured." },
+            { status: 503 }
+          );
+        }
+        await bucket.put(scriptPdfKey, scriptPdf, {
+          httpMetadata: { contentType: "application/pdf" }
+        });
+      }
       const project = {
         id,
         name,
         context: (body.context || "").trim(),
+        script: body.script || "",
         asrModel: body.asrModel || "@cf/deepgram/nova-3",
         llmModel: body.llmModel || "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         projectAnalysis: null,
         createdAt: now,
         updatedAt: now,
+        scriptPdfAvailable: Boolean(scriptPdfKey),
+        scriptPdfName: scriptPdf?.name ?? null,
         clips: []
       };
 
-      await env.DB.prepare(
-        `INSERT INTO projects (id, user_id, name, context, asr_model, llm_model, project_analysis_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`
-      )
-        .bind(
-          id,
-          user.id,
-          project.name,
-          project.context,
-          project.asrModel,
-          project.llmModel,
-          now,
-          now
+      try {
+        await env.DB.prepare(
+          `INSERT INTO projects (id, user_id, name, context, script, script_pdf_key, script_pdf_name, asr_model, llm_model, project_analysis_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
         )
-        .run();
+          .bind(
+            id,
+            user.id,
+            project.name,
+            project.context,
+            project.script,
+            scriptPdfKey,
+            scriptPdf?.name ?? null,
+            project.asrModel,
+            project.llmModel,
+            now,
+            now
+          )
+          .run();
+      } catch (error) {
+        if (scriptPdfKey && bucket) await bucket.delete(scriptPdfKey);
+        throw error;
+      }
 
       return Response.json({ project });
+    }
+
+    const projectScriptPdfMatch = path.match(/^\/api\/projects\/([^/]+)\/script-pdf$/);
+    if (projectScriptPdfMatch && method === "GET") {
+      if (!env.AUDIO_BUCKET) {
+        return Response.json(
+          { error: "Cloud file storage is not configured." },
+          { status: 503 }
+        );
+      }
+      const project = await env.DB.prepare(
+        "SELECT script_pdf_key FROM projects WHERE id = ? AND user_id = ?"
+      )
+        .bind(projectScriptPdfMatch[1], user.id)
+        .first<{ script_pdf_key: string | null }>();
+      if (!project) {
+        return Response.json({ error: "Project not found." }, { status: 404 });
+      }
+      if (!project.script_pdf_key) {
+        return Response.json({ error: "No script PDF is attached to this project." }, { status: 404 });
+      }
+      const pdf = await env.AUDIO_BUCKET.get(project.script_pdf_key);
+      if (!pdf) {
+        return Response.json({ error: "Stored script PDF not found." }, { status: 404 });
+      }
+      return new Response(pdf.body, {
+        headers: {
+          "Content-Type": "application/pdf",
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff"
+        }
+      });
+    }
+
+    if (projectScriptPdfMatch && method === "PUT") {
+      if (!env.AUDIO_BUCKET) {
+        return Response.json(
+          { error: "Cloud file storage is not configured." },
+          { status: 503 }
+        );
+      }
+      if (!(request.headers.get("content-type") || "").includes("multipart/form-data")) {
+        return Response.json(
+          { error: "Upload the project script as a PDF file." },
+          { status: 415 }
+        );
+      }
+      const project = await env.DB.prepare(
+        "SELECT script_pdf_key FROM projects WHERE id = ? AND user_id = ?"
+      )
+        .bind(projectScriptPdfMatch[1], user.id)
+        .first<{ script_pdf_key: string | null }>();
+      if (!project) {
+        return Response.json({ error: "Project not found." }, { status: 404 });
+      }
+      const form = await request.formData();
+      const pdfEntry = form.get("scriptPdf");
+      if (!(pdfEntry instanceof File)) {
+        return Response.json(
+          { error: "Please upload a PDF file (.pdf)." },
+          { status: 400 }
+        );
+      }
+      const validationError = await validateScriptPdf(pdfEntry);
+      if (validationError) {
+        return Response.json({ error: validationError }, { status: 400 });
+      }
+
+      const scriptPdfKey = `users/${user.id}/projects/${projectScriptPdfMatch[1]}/script-${crypto.randomUUID()}.pdf`;
+      await env.AUDIO_BUCKET.put(scriptPdfKey, pdfEntry, {
+        httpMetadata: { contentType: "application/pdf" }
+      });
+      try {
+        await env.DB.prepare(
+          `UPDATE projects SET script_pdf_key = ?, script_pdf_name = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+        )
+          .bind(
+            scriptPdfKey,
+            pdfEntry.name,
+            Date.now(),
+            projectScriptPdfMatch[1],
+            user.id
+          )
+          .run();
+      } catch (error) {
+        await env.AUDIO_BUCKET.delete(scriptPdfKey);
+        throw error;
+      }
+      if (project.script_pdf_key) {
+        await env.AUDIO_BUCKET.delete(project.script_pdf_key);
+      }
+      return Response.json({
+        scriptPdfAvailable: true,
+        scriptPdfName: pdfEntry.name
+      });
     }
 
     const projMatch = path.match(/^\/api\/projects\/([^/]+)$/);
     if (projMatch && method === "PUT") {
       const projectId = projMatch[1];
-      const body = (await request.json()) as {
+      let body: {
         name?: string;
         context?: string;
+        script?: string;
         asrModel?: string;
         llmModel?: string;
         projectAnalysis?: unknown;
       };
-      const now = Date.now();
-      await env.DB.prepare(
-        `UPDATE projects
-         SET name = COALESCE(?, name),
-             context = COALESCE(?, context),
-             asr_model = COALESCE(?, asr_model),
-             llm_model = COALESCE(?, llm_model),
-             project_analysis_json = COALESCE(?, project_analysis_json),
-             updated_at = ?
-         WHERE id = ? AND user_id = ?`
-      )
-        .bind(
-          body.name?.trim() ?? null,
-          body.context !== undefined ? body.context.trim() : null,
-          body.asrModel ?? null,
-          body.llmModel ?? null,
-          body.projectAnalysis !== undefined
-            ? JSON.stringify(body.projectAnalysis)
-            : null,
-          now,
-          projectId,
-          user.id
-        )
-        .run();
+      let scriptPdf: File | null = null;
+      if ((request.headers.get("content-type") || "").includes("multipart/form-data")) {
+        const form = await request.formData();
+        body = {
+          name: form.get("name")?.toString(),
+          context: form.get("context")?.toString(),
+          script: form.get("script")?.toString(),
+          asrModel: form.get("asrModel")?.toString(),
+          llmModel: form.get("llmModel")?.toString()
+        };
+        const pdfEntry = form.get("scriptPdf");
+        if (pdfEntry !== null) {
+          if (!(pdfEntry instanceof File)) {
+            return Response.json(
+              { error: "The project script must be uploaded as a PDF file." },
+              { status: 400 }
+            );
+          }
+          const validationError = await validateScriptPdf(pdfEntry);
+          if (validationError) {
+            return Response.json({ error: validationError }, { status: 400 });
+          }
+          scriptPdf = pdfEntry;
+        }
+      } else {
+        body = (await request.json()) as typeof body;
+      }
 
-      return Response.json({ ok: true, updatedAt: now });
+      const existing = await env.DB.prepare(
+        "SELECT id, script_pdf_key, script_pdf_name FROM projects WHERE id = ? AND user_id = ?"
+      )
+        .bind(projectId, user.id)
+        .first<{
+          id: string;
+          script_pdf_key: string | null;
+          script_pdf_name: string | null;
+        }>();
+      if (!existing) {
+        return Response.json({ error: "Project not found." }, { status: 404 });
+      }
+
+      const bucket = env.AUDIO_BUCKET;
+      if (scriptPdf && !bucket) {
+        return Response.json(
+          { error: "Cloud file storage is not configured." },
+          { status: 503 }
+        );
+      }
+      const scriptPdfKey = scriptPdf
+        ? `users/${user.id}/projects/${projectId}/script-${crypto.randomUUID()}.pdf`
+        : null;
+      if (scriptPdf && scriptPdfKey) {
+        if (!bucket) {
+          return Response.json(
+            { error: "Cloud file storage is not configured." },
+            { status: 503 }
+          );
+        }
+        await bucket.put(scriptPdfKey, scriptPdf, {
+          httpMetadata: { contentType: "application/pdf" }
+        });
+      }
+      const now = Date.now();
+      try {
+        await env.DB.prepare(
+          `UPDATE projects
+           SET name = COALESCE(?, name),
+               context = COALESCE(?, context),
+               script = COALESCE(?, script),
+               script_pdf_key = COALESCE(?, script_pdf_key),
+               script_pdf_name = COALESCE(?, script_pdf_name),
+               asr_model = COALESCE(?, asr_model),
+               llm_model = COALESCE(?, llm_model),
+               project_analysis_json = COALESCE(?, project_analysis_json),
+               updated_at = ?
+           WHERE id = ? AND user_id = ?`
+        )
+          .bind(
+            body.name?.trim() ?? null,
+            body.context !== undefined ? body.context.trim() : null,
+            body.script ?? null,
+            scriptPdfKey,
+            scriptPdf?.name ?? null,
+            body.asrModel ?? null,
+            body.llmModel ?? null,
+            body.projectAnalysis !== undefined
+              ? JSON.stringify(body.projectAnalysis)
+              : null,
+            now,
+            projectId,
+            user.id
+          )
+          .run();
+      } catch (error) {
+        if (scriptPdfKey && bucket) await bucket.delete(scriptPdfKey);
+        throw error;
+      }
+
+      if (scriptPdfKey && existing.script_pdf_key && bucket) {
+        await bucket.delete(existing.script_pdf_key);
+      }
+
+      return Response.json({
+        ok: true,
+        updatedAt: now,
+        scriptPdfAvailable: Boolean(scriptPdfKey || existing.script_pdf_key),
+        scriptPdfName: scriptPdf?.name ?? existing.script_pdf_name
+      });
     }
 
     if (projMatch && method === "DELETE") {
       const projectId = projMatch[1];
       const project = await env.DB.prepare(
-        "SELECT id FROM projects WHERE id = ? AND user_id = ?"
+        "SELECT id, script_pdf_key FROM projects WHERE id = ? AND user_id = ?"
       )
         .bind(projectId, user.id)
-        .first();
+        .first<{ id: string; script_pdf_key: string | null }>();
       if (!project) {
         return Response.json({ error: "Project not found." }, { status: 404 });
       }
 
       const clips = await env.DB.prepare(
-        "SELECT audio_key FROM clips WHERE project_id = ? AND user_id = ?"
+        "SELECT audio_key, script_pdf_key FROM clips WHERE project_id = ? AND user_id = ?"
       )
         .bind(projectId, user.id)
-        .all<{ audio_key: string | null }>();
-      const audioKeys = (clips.results ?? [])
-        .map((clip) => clip.audio_key)
+        .all<{ audio_key: string | null; script_pdf_key: string | null }>();
+      const objectKeys = [
+        project.script_pdf_key,
+        ...(clips.results ?? []).flatMap((clip) => [
+          clip.audio_key,
+          clip.script_pdf_key
+        ])
+      ]
         .filter((key): key is string => Boolean(key));
-      if (audioKeys.length > 0) {
+      if (objectKeys.length > 0) {
         if (!env.AUDIO_BUCKET) {
           return Response.json(
             { error: "Audio storage is not configured." },
             { status: 503 }
           );
         }
-        await env.AUDIO_BUCKET.delete(audioKeys);
+        await env.AUDIO_BUCKET.delete(objectKeys);
       }
       await env.DB.prepare("DELETE FROM clips WHERE project_id = ? AND user_id = ?")
         .bind(projectId, user.id)
@@ -384,18 +642,41 @@ export async function handleAccountRoutes(
 
       const title = form.get("title")?.toString().trim() || "Untitled Clip";
       const notes = form.get("notes")?.toString().trim() || "";
+      const script = form.get("script")?.toString() ?? "";
+      const scriptPdfEntry = form.get("scriptPdf");
+      if (scriptPdfEntry !== null && !(scriptPdfEntry instanceof File)) {
+        return Response.json(
+          { error: "The clip script must be uploaded as a PDF file." },
+          { status: 400 }
+        );
+      }
+      const scriptPdf = scriptPdfEntry instanceof File ? scriptPdfEntry : null;
+      if (scriptPdf) {
+        const validationError = await validateScriptPdf(scriptPdf);
+        if (validationError) {
+          return Response.json({ error: validationError }, { status: 400 });
+        }
+      }
       const clipId = crypto.randomUUID();
       const audioKey = `users/${user.id}/projects/${projectId}/clips/${clipId}`;
+      const scriptPdfKey = scriptPdf
+        ? `users/${user.id}/projects/${projectId}/clips/${clipId}/script-${crypto.randomUUID()}.pdf`
+        : null;
       const now = Date.now();
       await env.AUDIO_BUCKET.put(audioKey, audioEntry, {
         httpMetadata: { contentType: mimeType }
       });
 
       try {
+        if (scriptPdf && scriptPdfKey) {
+          await env.AUDIO_BUCKET.put(scriptPdfKey, scriptPdf, {
+            httpMetadata: { contentType: "application/pdf" }
+          });
+        }
         await env.DB.prepare(
           `INSERT INTO clips
-           (id, project_id, user_id, title, notes, file_name, mime_type, size, audio_key, prosody_json, analysis_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           (id, project_id, user_id, title, notes, script, script_pdf_key, script_pdf_name, file_name, mime_type, size, audio_key, prosody_json, analysis_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
             clipId,
@@ -403,6 +684,9 @@ export async function handleAccountRoutes(
             user.id,
             title,
             notes,
+            script,
+            scriptPdfKey,
+            scriptPdf?.name ?? null,
             fileName,
             mimeType,
             audioEntry.size,
@@ -413,7 +697,9 @@ export async function handleAccountRoutes(
           )
           .run();
       } catch (error) {
-        await env.AUDIO_BUCKET.delete(audioKey);
+        await env.AUDIO_BUCKET.delete(
+          scriptPdfKey ? [audioKey, scriptPdfKey] : audioKey
+        );
         throw error;
       }
 
@@ -423,6 +709,9 @@ export async function handleAccountRoutes(
           projectId,
           title,
           notes,
+          script,
+          scriptPdfAvailable: Boolean(scriptPdfKey),
+          scriptPdfName: scriptPdf?.name ?? null,
           fileName,
           mimeType,
           size: audioEntry.size,
@@ -431,6 +720,96 @@ export async function handleAccountRoutes(
           analysis,
           createdAt: now
         }
+      });
+    }
+
+    const clipScriptPdfMatch = path.match(/^\/api\/clips\/([^/]+)\/script-pdf$/);
+    if (clipScriptPdfMatch && method === "GET") {
+      if (!env.AUDIO_BUCKET) {
+        return Response.json(
+          { error: "Cloud file storage is not configured." },
+          { status: 503 }
+        );
+      }
+      const clip = await env.DB.prepare(
+        "SELECT script_pdf_key FROM clips WHERE id = ? AND user_id = ?"
+      )
+        .bind(clipScriptPdfMatch[1], user.id)
+        .first<{ script_pdf_key: string | null }>();
+      if (!clip) {
+        return Response.json({ error: "Clip not found." }, { status: 404 });
+      }
+      if (!clip.script_pdf_key) {
+        return Response.json({ error: "No script PDF is attached to this clip." }, { status: 404 });
+      }
+      const pdf = await env.AUDIO_BUCKET.get(clip.script_pdf_key);
+      if (!pdf) {
+        return Response.json({ error: "Stored script PDF not found." }, { status: 404 });
+      }
+      return new Response(pdf.body, {
+        headers: {
+          "Content-Type": "application/pdf",
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff"
+        }
+      });
+    }
+
+    if (clipScriptPdfMatch && method === "PUT") {
+      if (!env.AUDIO_BUCKET) {
+        return Response.json(
+          { error: "Cloud file storage is not configured." },
+          { status: 503 }
+        );
+      }
+      if (!(request.headers.get("content-type") || "").includes("multipart/form-data")) {
+        return Response.json(
+          { error: "Upload the clip script as a PDF file." },
+          { status: 415 }
+        );
+      }
+      const clip = await env.DB.prepare(
+        "SELECT script_pdf_key FROM clips WHERE id = ? AND user_id = ?"
+      )
+        .bind(clipScriptPdfMatch[1], user.id)
+        .first<{ script_pdf_key: string | null }>();
+      if (!clip) {
+        return Response.json({ error: "Clip not found." }, { status: 404 });
+      }
+      const form = await request.formData();
+      const pdfEntry = form.get("scriptPdf");
+      if (!(pdfEntry instanceof File)) {
+        return Response.json(
+          { error: "Please upload a PDF file (.pdf)." },
+          { status: 400 }
+        );
+      }
+      const validationError = await validateScriptPdf(pdfEntry);
+      if (validationError) {
+        return Response.json({ error: validationError }, { status: 400 });
+      }
+
+      const scriptPdfKey = `users/${user.id}/clips/${clipScriptPdfMatch[1]}/script-${crypto.randomUUID()}.pdf`;
+      await env.AUDIO_BUCKET.put(scriptPdfKey, pdfEntry, {
+        httpMetadata: { contentType: "application/pdf" }
+      });
+      try {
+        await env.DB.prepare(
+          `UPDATE clips SET script_pdf_key = ?, script_pdf_name = ?
+           WHERE id = ? AND user_id = ?`
+        )
+          .bind(scriptPdfKey, pdfEntry.name, clipScriptPdfMatch[1], user.id)
+          .run();
+      } catch (error) {
+        await env.AUDIO_BUCKET.delete(scriptPdfKey);
+        throw error;
+      }
+      if (clip.script_pdf_key) {
+        await env.AUDIO_BUCKET.delete(clip.script_pdf_key);
+      }
+      return Response.json({
+        scriptPdfAvailable: true,
+        scriptPdfName: pdfEntry.name
       });
     }
 
@@ -478,6 +857,7 @@ export async function handleAccountRoutes(
       const body = (await request.json()) as {
         title?: string;
         notes?: string;
+        script?: string;
         prosody?: unknown;
         analysis?: unknown;
       };
@@ -492,6 +872,7 @@ export async function handleAccountRoutes(
       await env.DB.prepare(
         `UPDATE clips SET title = COALESCE(?, title),
          notes = COALESCE(?, notes),
+        script = COALESCE(?, script),
          prosody_json = COALESCE(?, prosody_json),
          analysis_json = COALESCE(?, analysis_json)
          WHERE id = ? AND user_id = ?`
@@ -499,6 +880,7 @@ export async function handleAccountRoutes(
         .bind(
           body.title?.trim() ?? null,
           body.notes?.trim() ?? null,
+          body.script !== undefined ? body.script : null,
           body.prosody !== undefined ? JSON.stringify(body.prosody) : null,
           body.analysis !== undefined ? JSON.stringify(body.analysis) : null,
           clipMatch[1],
@@ -511,21 +893,24 @@ export async function handleAccountRoutes(
     const clipDeleteMatch = path.match(/^\/api\/clips\/([^/]+)$/);
     if (clipDeleteMatch && method === "DELETE") {
       const clip = await env.DB.prepare(
-        "SELECT audio_key FROM clips WHERE id = ? AND user_id = ?"
+        "SELECT audio_key, script_pdf_key FROM clips WHERE id = ? AND user_id = ?"
       )
         .bind(clipDeleteMatch[1], user.id)
-        .first<{ audio_key: string | null }>();
+        .first<{ audio_key: string | null; script_pdf_key: string | null }>();
       if (!clip) {
         return Response.json({ error: "Clip not found." }, { status: 404 });
       }
-      if (clip.audio_key) {
+      const objectKeys = [clip.audio_key, clip.script_pdf_key].filter(
+        (key): key is string => Boolean(key)
+      );
+      if (objectKeys.length > 0) {
         if (!env.AUDIO_BUCKET) {
           return Response.json(
             { error: "Audio storage is not configured." },
             { status: 503 }
           );
         }
-        await env.AUDIO_BUCKET.delete(clip.audio_key);
+        await env.AUDIO_BUCKET.delete(objectKeys);
       }
       await env.DB.prepare("DELETE FROM clips WHERE id = ? AND user_id = ?")
         .bind(clipDeleteMatch[1], user.id)

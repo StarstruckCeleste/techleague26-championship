@@ -96,6 +96,13 @@
                   placeholder="e.g., 4-minute demo pitch to technical judges; focus on clarity & confidence"
                 />
               </label>
+              <label class="field field-full">
+                <span>Project Script PDF (optional)</span>
+                <input id="projectScriptPdfInput" type="file" accept=".pdf,application/pdf" />
+                <small id="projectScriptPdfStatus" class="muted small">
+                  Upload a PDF script to use as context when analyzing project clips.
+                </small>
+              </label>
             </div>
             <div class="form-actions">
               <button class="btn btn-primary" type="submit">Save Project</button>
@@ -109,9 +116,10 @@
               <div>
                 <strong id="activeProjectTitle"></strong>
                 <p id="activeProjectContext" class="muted small"></p>
+                <p id="activeProjectScriptPdf" class="muted small"></p>
               </div>
               <button id="editProjectContextBtn" class="btn btn-secondary btn-sm" type="button">
-                Edit Context
+                Edit Project
               </button>
             </div>
 
@@ -166,6 +174,14 @@
               />
             </label>
 
+            <label class="field field-full">
+              <span>Clip Script PDF (optional)</span>
+              <input id="clipScriptPdfInput" type="file" accept=".pdf,application/pdf" />
+              <small id="clipScriptPdfStatus" class="muted small">
+                PDF scripts are read by Cloudflare AI when analyzing this clip.
+              </small>
+            </label>
+
             <label class="field">
               <span>Speech-to-Text Model (ASR)</span>
               <select id="asrSelect">
@@ -193,6 +209,9 @@
           <div class="submit-row">
             <button id="saveClipBtn" class="btn btn-secondary" type="button" disabled>
               Add Clip to Project
+            </button>
+            <button id="saveClipPdfBtn" class="btn btn-secondary" type="button" disabled>
+              Save Clip PDF
             </button>
             <button id="analyzeBtn" class="btn btn-accent" type="button" disabled>
               Analyze This Clip

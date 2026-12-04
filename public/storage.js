@@ -44,13 +44,21 @@ export async function listProjects() {
   return all.sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
 }
 
-export async function createProject({ name, context, asrModel, llmModel }) {
+export async function createProject({
+  name,
+  context,
+  scriptPdf,
+  asrModel,
+  llmModel
+}) {
   const db = await openDb();
   const now = Date.now();
   const project = {
     id: crypto.randomUUID(),
     name: name.trim(),
     context: (context || "").trim(),
+    scriptPdf: scriptPdf || null,
+    scriptPdfName: scriptPdf?.name || "",
     asrModel: asrModel || "@cf/deepgram/nova-3",
     llmModel: llmModel || "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     projectAnalysis: null,
@@ -100,6 +108,7 @@ export async function addClipToProject({
   fileName,
   mimeType,
   blob,
+  scriptPdf,
   prosody,
   analysis = null
 }) {
@@ -109,6 +118,8 @@ export async function addClipToProject({
     projectId,
     title: title.trim() || fileName || "Untitled Clip",
     notes: (notes || "").trim(),
+    scriptPdf: scriptPdf || null,
+    scriptPdfName: scriptPdf?.name || "",
     fileName: fileName || "clip.webm",
     mimeType: mimeType || blob.type || "audio/webm",
     blob,

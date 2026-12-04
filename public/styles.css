@@ -168,6 +168,10 @@ body {
   margin-top: 1rem;
 }
 
+.field-full {
+  grid-column: 1 / -1;
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -184,6 +188,14 @@ body {
   border-radius: 8px;
   padding: 0.55rem 0.7rem;
   font-size: 0.9rem;
+}
+
+.clip-script-preview {
+  max-height: 4.5em;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0.35rem 0 0;
 }
 
 .submit-row {

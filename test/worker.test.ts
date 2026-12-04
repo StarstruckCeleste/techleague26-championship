@@ -118,6 +118,50 @@ describe("Worker API routes", () => {
     expect(body.issues.some((i) => i.category === "stuttering")).toBe(true);
   });
 
+  it("extracts uploaded PDF scripts and includes them in speech analysis context", async () => {
+    const env = createMockEnv();
+    const calls: Array<{ model: string; input: unknown }> = [];
+    const originalRun = env.AI.run.bind(env.AI);
+    env.AI = {
+      run: async (model: string, input: unknown) => {
+        calls.push({ model, input });
+        if (model === "@cf/google/gemma-4-26b-a4b-it") {
+          return { response: "Our product helps teams communicate clearly." };
+        }
+        return originalRun(model as keyof AiModels, input as never);
+      }
+    } as unknown as Ai;
+
+    const form = new FormData();
+    form.append(
+      "audio",
+      new File([new Uint8Array([1, 2, 3, 4])], "clip.webm", { type: "audio/webm" })
+    );
+    form.append(
+      "projectScriptPdf",
+      new File(["%PDF-1.7\nPresentation script"], "script.pdf", {
+        type: "application/pdf"
+      })
+    );
+
+    const res = await worker.fetch(
+      new Request("https://example.com/api/analyze", {
+        method: "POST",
+        body: form
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    expect(calls.some((call) => call.model === "@cf/google/gemma-4-26b-a4b-it")).toBe(true);
+    const coachingCall = calls.find(
+      (call) => call.model === "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    );
+    expect(JSON.stringify(coachingCall?.input)).toContain(
+      "Our product helps teams communicate clearly."
+    );
+  });
+
   it("rejects empty or missing audio uploads", async () => {
     const env = createMockEnv();
     const form = new FormData();

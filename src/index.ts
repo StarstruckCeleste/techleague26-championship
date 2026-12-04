@@ -11,6 +11,7 @@ import {
   parseProjectCoaching
 } from "./analysis";
 import { ASR_MODELS, LLM_MODELS, resolveAllowedModel } from "./models";
+import { extractScriptFromPdf, validateScriptPdf } from "./pdf";
 import { handleAccountRoutes } from "./routes-account";
 import type {
   AnalysisResponse,
@@ -142,13 +143,41 @@ async function handleAnalyze(request: Request, env: Env): Promise<Response> {
       );
     }
 
+    const pdfInputs: Array<{ file: File; label: string }> = [];
+    for (const [field, label] of [
+      ["projectScriptPdf", "project script"],
+      ["clipScriptPdf", "clip script"]
+    ]) {
+      const entry = form.get(field);
+      if (entry === null) continue;
+      if (!(entry instanceof File)) {
+        return Response.json(
+          { error: `${label} must be uploaded as a PDF file.` },
+          { status: 400 }
+        );
+      }
+      const validationError = await validateScriptPdf(entry);
+      if (validationError) {
+        return Response.json({ error: validationError }, { status: 400 });
+      }
+      pdfInputs.push({ file: entry, label });
+    }
+
     const buffer = await audioEntry.arrayBuffer();
-    const asrResult = await transcribeWithWorkersAi(
-      env,
-      asrModel,
-      buffer,
-      audioEntry.type || "audio/webm"
-    );
+    const [asrResult, extractedScripts] = await Promise.all([
+      transcribeWithWorkersAi(env, asrModel, buffer, audioEntry.type || "audio/webm"),
+      Promise.all(
+        pdfInputs.map(({ file, label }) => extractScriptFromPdf(env, file, label))
+      )
+    ]);
+    context = [
+      context,
+      ...extractedScripts.map(
+        (script, index) => `${pdfInputs[index].label} PDF script:\n${script}`
+      )
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     transcript = asrResult.transcript;
     words = asrResult.words;
   } else if (contentType.includes("application/json")) {

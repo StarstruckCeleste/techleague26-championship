@@ -18,10 +18,13 @@ const projectAnalyzeStatus = document.getElementById("projectAnalyzeStatus");
 const projectForm = document.getElementById("projectForm");
 const projectNameInput = document.getElementById("projectNameInput");
 const projectContextInput = document.getElementById("projectContextInput");
+const projectScriptPdfInput = document.getElementById("projectScriptPdfInput");
+const projectScriptPdfStatus = document.getElementById("projectScriptPdfStatus");
 const cancelProjectBtn = document.getElementById("cancelProjectBtn");
 const activeProjectPanel = document.getElementById("activeProjectPanel");
 const activeProjectTitle = document.getElementById("activeProjectTitle");
 const activeProjectContext = document.getElementById("activeProjectContext");
+const activeProjectScriptPdf = document.getElementById("activeProjectScriptPdf");
 const editProjectContextBtn = document.getElementById("editProjectContextBtn");
 const clipCount = document.getElementById("clipCount");
 const clipStorageLabel = document.getElementById("clipStorageLabel");
@@ -35,9 +38,12 @@ const audioPlayer = document.getElementById("audioPlayer");
 const audioMeta = document.getElementById("audioMeta");
 const clipTitleInput = document.getElementById("clipTitleInput");
 const contextInput = document.getElementById("contextInput");
+const clipScriptPdfInput = document.getElementById("clipScriptPdfInput");
+const clipScriptPdfStatus = document.getElementById("clipScriptPdfStatus");
 const asrSelect = document.getElementById("asrSelect");
 const llmSelect = document.getElementById("llmSelect");
 const saveClipBtn = document.getElementById("saveClipBtn");
+const saveClipPdfBtn = document.getElementById("saveClipPdfBtn");
 const analyzeBtn = document.getElementById("analyzeBtn");
 const analyzeStatus = document.getElementById("analyzeStatus");
 const errorBanner = document.getElementById("errorBanner");
@@ -93,6 +99,7 @@ let recordedChunks = [];
 let recordTimer = null;
 let recordSeconds = 0;
 let previewObjectUrl = null;
+const MAX_SCRIPT_PDF_BYTES = 10 * 1024 * 1024;
 
 async function init() {
   await loadModelCatalog();
@@ -285,7 +292,10 @@ async function loadActiveProject() {
   activeProjectPanel.classList.remove("hidden");
   activeProjectTitle.textContent = project.name;
   activeProjectContext.textContent =
-    project.context || "No shared context set yet — click Edit Context to describe your audience and goal.";
+    project.context || "No shared context set yet — edit this project to describe your audience and goal.";
+  activeProjectScriptPdf.textContent = project.scriptPdfName
+    ? `Script PDF: ${project.scriptPdfName}`
+    : "No project script PDF attached.";
 
   if (project.asrModel) asrSelect.value = project.asrModel;
   if (project.llmModel) llmSelect.value = project.llmModel;
@@ -320,11 +330,16 @@ function renderClipsList() {
         : `<span class="badge subtle">Not analyzed</span>`;
       const dur = clip.prosody?.durationSec ? `${clip.prosody.durationSec}s · ` : "";
       const notes = clip.notes ? ` · ${escapeHtml(clip.notes)}` : "";
+      const scriptPdfName = clip.scriptPdfName || (clip.scriptPdfAvailable ? "Attached PDF" : "");
+      const scriptPdf = scriptPdfName
+        ? `<p class="clip-script-preview muted small">Script PDF: ${escapeHtml(scriptPdfName)}</p>`
+        : "";
       return `
       <div class="clip-row ${clip.id === activeClipId ? "active" : ""}" data-clip-id="${escapeHtml(clip.id)}">
         <div class="clip-info">
           <div class="clip-title">${idx + 1}. ${escapeHtml(clip.title)}</div>
           <div class="clip-meta">${dur}${(clip.size / 1024).toFixed(1)} KB${notes}</div>
+          ${scriptPdf}
         </div>
         <div class="clip-actions">
           ${analyzedBadge}
@@ -343,6 +358,9 @@ function renderClipsList() {
 projectSelect.addEventListener("change", async () => {
   activeProjectId = projectSelect.value;
   activeClipId = null;
+  clipScriptPdfInput.value = "";
+  clipScriptPdfStatus.textContent = "No clip script PDF selected.";
+  saveClipPdfBtn.disabled = true;
   resultsSection.classList.add("hidden");
   await loadActiveProject();
 });
@@ -351,6 +369,8 @@ newProjectBtn.addEventListener("click", () => {
   editingProjectId = null;
   projectNameInput.value = "";
   projectContextInput.value = "";
+  projectScriptPdfInput.value = "";
+  projectScriptPdfStatus.textContent = "Upload a PDF script to use as context when analyzing project clips.";
   projectForm.classList.remove("hidden");
   projectNameInput.focus();
 });
@@ -361,6 +381,10 @@ editProjectContextBtn.addEventListener("click", () => {
   editingProjectId = project.id;
   projectNameInput.value = project.name;
   projectContextInput.value = project.context || "";
+  projectScriptPdfInput.value = "";
+  projectScriptPdfStatus.textContent = project.scriptPdfName
+    ? `Current script PDF: ${project.scriptPdfName}. Choose another PDF to replace it.`
+    : "No project script PDF attached.";
   projectForm.classList.remove("hidden");
   projectNameInput.focus();
 });
@@ -370,72 +394,125 @@ cancelProjectBtn.addEventListener("click", () => {
   editingProjectId = null;
 });
 
+projectScriptPdfInput.addEventListener("change", () => {
+  const file = projectScriptPdfInput.files?.[0];
+  if (!file) return;
+  const error = validatePdfSelection(file);
+  if (error) {
+    projectScriptPdfInput.value = "";
+    projectScriptPdfStatus.textContent = error;
+    showError(error);
+    return;
+  }
+  hideError();
+  projectScriptPdfStatus.textContent = `Selected ${file.name}. It will replace the current project PDF when saved.`;
+});
+
 projectForm.addEventListener("submit", async (e) => {
   e.preventDefault();
+  hideError();
   const name = projectNameInput.value.trim();
   if (!name) return;
   const context = projectContextInput.value.trim();
+  const scriptPdf = projectScriptPdfInput.files?.[0] || null;
 
-  if (editingProjectId) {
-    const existing = projects.find((p) => p.id === editingProjectId);
-    if (existing) {
-      if (currentUser) {
-        await fetch(`/api/projects/${encodeURIComponent(existing.id)}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
+  try {
+    if (editingProjectId) {
+      const existing = projects.find((p) => p.id === editingProjectId);
+      if (existing) {
+        if (currentUser) {
+          const projectFields = {
             name,
             context,
             asrModel: asrSelect.value,
             llmModel: llmSelect.value
-          })
-        });
-      } else {
-        await updateProject({
-          ...existing,
-          name,
-          context,
-          asrModel: asrSelect.value,
-          llmModel: llmSelect.value
-        });
+          };
+          const form = scriptPdf
+            ? createProjectFormData(projectFields, scriptPdf)
+            : null;
+          const res = await fetch(`/api/projects/${encodeURIComponent(existing.id)}`, {
+            method: "PUT",
+            ...(form
+              ? { body: form }
+              : {
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(projectFields)
+                })
+          });
+          if (!res.ok) {
+            const data = await res.json();
+            throw new Error(data.error || `Project update failed (${res.status})`);
+          }
+        } else {
+          await updateProject({
+            ...existing,
+            name,
+            context,
+            scriptPdf: scriptPdf || existing.scriptPdf || null,
+            scriptPdfName: scriptPdf?.name || existing.scriptPdfName || "",
+            asrModel: asrSelect.value,
+            llmModel: llmSelect.value
+          });
+        }
+        projectForm.classList.add("hidden");
+        editingProjectId = null;
+        projectScriptPdfInput.value = "";
+        await refreshProjects(existing.id);
+        return;
       }
-      projectForm.classList.add("hidden");
-      editingProjectId = null;
-      await refreshProjects(existing.id);
-      return;
     }
-  }
 
-  let createdId = null;
-  if (currentUser) {
-    const res = await fetch("/api/projects", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name,
-        context,
-        asrModel: asrSelect.value,
-        llmModel: llmSelect.value
-      })
-    });
-    if (res.ok) {
-      const data = await res.json();
-      createdId = data.project.id;
-    }
-  } else {
-    const created = await createProject({
+    let createdId = null;
+    const projectFields = {
       name,
       context,
       asrModel: asrSelect.value,
       llmModel: llmSelect.value
-    });
-    createdId = created.id;
+    };
+    if (currentUser) {
+      const form = scriptPdf ? createProjectFormData(projectFields, scriptPdf) : null;
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        ...(form
+          ? { body: form }
+          : {
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(projectFields)
+            })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `Project creation failed (${res.status})`);
+      }
+      createdId = data.project.id;
+    } else {
+      const created = await createProject({
+        name,
+        context,
+        scriptPdf,
+        asrModel: asrSelect.value,
+        llmModel: llmSelect.value
+      });
+      createdId = created.id;
+    }
+    projectForm.classList.add("hidden");
+    editingProjectId = null;
+    projectScriptPdfInput.value = "";
+    resultsSection.classList.add("hidden");
+    await refreshProjects(createdId);
+  } catch (err) {
+    showError(err instanceof Error ? err.message : "Could not save this project.");
   }
-  projectForm.classList.add("hidden");
-  editingProjectId = null;
-  resultsSection.classList.add("hidden");
-  await refreshProjects(createdId);
 });
+
+function createProjectFormData(fields, scriptPdf) {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) {
+    form.append(key, value);
+  }
+  form.append("scriptPdf", scriptPdf, scriptPdf.name);
+  return form;
+}
 
 deleteProjectBtn.addEventListener("click", async () => {
   const project = getActiveProject();
@@ -468,6 +545,9 @@ clipsList.addEventListener("click", async (e) => {
     }
     if (activeClipId === clip.id) {
       activeClipId = null;
+      clipScriptPdfInput.value = "";
+      clipScriptPdfStatus.textContent = "No clip script PDF selected.";
+      saveClipPdfBtn.disabled = true;
       resultsSection.classList.add("hidden");
     }
     return;
@@ -475,6 +555,14 @@ clipsList.addEventListener("click", async (e) => {
 
   if (btn.dataset.action === "inspect") {
     try {
+      activeClipId = clip.id;
+      clipTitleInput.value = clip.title;
+      contextInput.value = clip.notes || "";
+      clipScriptPdfInput.value = "";
+      clipScriptPdfStatus.textContent = clip.scriptPdfName
+        ? `Attached clip script PDF: ${clip.scriptPdfName}. Choose a file to replace it.`
+        : "No clip script PDF attached.";
+      saveClipPdfBtn.disabled = true;
       let audioBlob;
       if (currentUser) {
         const res = await fetch(`/api/clips/${encodeURIComponent(clip.id)}/audio`);
@@ -487,9 +575,6 @@ clipsList.addEventListener("click", async (e) => {
         audioBlob = clip.blob;
       }
       if (!audioBlob) throw new Error("Audio file is unavailable for this clip.");
-      activeClipId = clip.id;
-      clipTitleInput.value = clip.title;
-      contextInput.value = clip.notes || "";
       const file = new File([audioBlob], clip.fileName, { type: clip.mimeType });
       await setAudioClip(file, clip.fileName, clip.prosody);
       renderClipsList();
@@ -563,6 +648,9 @@ recordBtn.addEventListener("click", async () => {
         type: mediaRecorder.mimeType || "audio/webm"
       });
       activeClipId = null;
+      clipScriptPdfInput.value = "";
+      clipScriptPdfStatus.textContent = "No clip script PDF selected.";
+      saveClipPdfBtn.disabled = true;
       await setAudioClip(blob, `clip-${projectClips.length + 1}.webm`);
     };
 
@@ -587,11 +675,33 @@ fileInput.addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
   activeClipId = null;
+  clipScriptPdfInput.value = "";
+  clipScriptPdfStatus.textContent = "No clip script PDF selected.";
+  saveClipPdfBtn.disabled = true;
   recordingStatus.textContent = "File loaded";
   if (!clipTitleInput.value.trim()) {
     clipTitleInput.value = file.name.replace(/\.[^.]+$/, "");
   }
   await setAudioClip(file, file.name);
+});
+
+clipScriptPdfInput.addEventListener("change", () => {
+  const file = clipScriptPdfInput.files?.[0];
+  if (!file) {
+    saveClipPdfBtn.disabled = true;
+    return;
+  }
+  const error = validatePdfSelection(file);
+  if (error) {
+    clipScriptPdfInput.value = "";
+    clipScriptPdfStatus.textContent = error;
+    saveClipPdfBtn.disabled = true;
+    showError(error);
+    return;
+  }
+  hideError();
+  clipScriptPdfStatus.textContent = `Selected ${file.name}.`;
+  saveClipPdfBtn.disabled = !activeClipId;
 });
 
 saveClipBtn.addEventListener("click", async () => {
@@ -604,20 +714,44 @@ saveClipBtn.addEventListener("click", async () => {
   try {
     const saved = await saveClipToProject({
       title,
-      notes: contextInput.value.trim()
+      notes: contextInput.value.trim(),
+      scriptPdf: clipScriptPdfInput.files?.[0] || null
     });
     activeClipId = saved.id;
+    clipScriptPdfInput.value = "";
+    clipScriptPdfStatus.textContent = saved.scriptPdfName
+      ? `Attached clip script PDF: ${saved.scriptPdfName}. Choose a file to replace it.`
+      : "No clip script PDF attached.";
+    saveClipPdfBtn.disabled = true;
     await loadActiveProject();
     renderClipsList();
-    clipTitleInput.value = "";
-    contextInput.value = "";
     analyzeStatus.textContent = `Saved "${saved.title}" to project.`;
   } catch (err) {
     showError(err instanceof Error ? err.message : "Could not save this clip.");
   }
 });
 
-async function saveClipToProject({ title, notes, analysis = null }) {
+saveClipPdfBtn.addEventListener("click", async () => {
+  const clip = projectClips.find((item) => item.id === activeClipId);
+  const file = clipScriptPdfInput.files?.[0];
+  if (!clip || !file) return;
+  hideError();
+  try {
+    const updated = await saveClipPdfAttachment(clip, file);
+    projectClips = projectClips.map((item) =>
+      item.id === updated.id ? updated : item
+    );
+    renderClipsList();
+    clipScriptPdfInput.value = "";
+    clipScriptPdfStatus.textContent = `Attached clip script PDF: ${updated.scriptPdfName}. Choose a file to replace it.`;
+    saveClipPdfBtn.disabled = true;
+    analyzeStatus.textContent = `Saved PDF script for "${updated.title}".`;
+  } catch (err) {
+    showError(err instanceof Error ? err.message : "Could not save this clip PDF.");
+  }
+});
+
+async function saveClipToProject({ title, notes, scriptPdf = null, analysis = null }) {
   const projectId = activeProjectId;
   if (!projectId || !currentAudioFile) throw new Error("Select a project and audio clip first.");
 
@@ -626,6 +760,7 @@ async function saveClipToProject({ title, notes, analysis = null }) {
       projectId,
       title,
       notes,
+      scriptPdf,
       fileName: currentAudioFile.name,
       mimeType: currentAudioFile.type,
       blob: currentAudioFile,
@@ -638,6 +773,7 @@ async function saveClipToProject({ title, notes, analysis = null }) {
   formData.append("audio", currentAudioFile, currentAudioFile.name);
   formData.append("title", title);
   formData.append("notes", notes);
+  if (scriptPdf) formData.append("scriptPdf", scriptPdf, scriptPdf.name);
   formData.append("fileName", currentAudioFile.name);
   formData.append("mimeType", currentAudioFile.type || "audio/webm");
   if (currentProsody) formData.append("prosody", JSON.stringify(currentProsody));
@@ -669,6 +805,31 @@ async function updateSavedClip(clip) {
   return clip;
 }
 
+async function saveClipPdfAttachment(clip, file) {
+  if (!currentUser) {
+    const updated = {
+      ...clip,
+      scriptPdf: file,
+      scriptPdfName: file.name
+    };
+    await updateClip(updated);
+    return updated;
+  }
+  const form = new FormData();
+  form.append("scriptPdf", file, file.name);
+  const res = await fetch(`/api/clips/${encodeURIComponent(clip.id)}/script-pdf`, {
+    method: "PUT",
+    body: form
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `PDF upload failed (${res.status})`);
+  return {
+    ...clip,
+    scriptPdfAvailable: true,
+    scriptPdfName: data.scriptPdfName
+  };
+}
+
 async function getClipAudioFile(clip) {
   if (!currentUser) {
     if (!clip.blob) throw new Error(`Audio file for "${clip.title}" is unavailable.`);
@@ -680,7 +841,47 @@ async function getClipAudioFile(clip) {
   return new File([await res.blob()], clip.fileName, { type: clip.mimeType });
 }
 
-async function analyzeClipRequest(file, prosody, combinedContext) {
+async function getScriptPdfFile(item, endpoint) {
+  if (!item) return null;
+  if (!currentUser) {
+    return item.scriptPdf
+      ? new File([item.scriptPdf], item.scriptPdfName || "script.pdf", {
+          type: "application/pdf"
+        })
+      : null;
+  }
+  if (!item.scriptPdfAvailable) return null;
+  const res = await fetch(endpoint);
+  if (!res.ok) {
+    const data = await res.json();
+    throw new Error(data.error || `PDF download failed (${res.status})`);
+  }
+  return new File([await res.blob()], item.scriptPdfName || "script.pdf", {
+    type: "application/pdf"
+  });
+}
+
+async function getProjectScriptPdf(project) {
+  return getScriptPdfFile(
+    project,
+    `/api/projects/${encodeURIComponent(project.id)}/script-pdf`
+  );
+}
+
+async function getClipScriptPdf(clip) {
+  return getScriptPdfFile(
+    clip,
+    `/api/clips/${encodeURIComponent(clip.id)}/script-pdf`
+  );
+}
+
+async function analyzeClipRequest(
+  file,
+  prosody,
+  combinedContext,
+  projectScriptPdf = null,
+  clipScriptPdf = null
+) {
   const formData = new FormData();
   formData.append("audio", file);
   formData.append("asrModel", asrSelect.value);
@@ -690,6 +891,12 @@ async function analyzeClipRequest(file, prosody, combinedContext) {
   }
   if (prosody) {
     formData.append("prosody", JSON.stringify(prosody));
+  }
+  if (projectScriptPdf) {
+    formData.append("projectScriptPdf", projectScriptPdf, projectScriptPdf.name);
+  }
+  if (clipScriptPdf) {
+    formData.append("clipScriptPdf", clipScriptPdf, clipScriptPdf.name);
   }
 
   const res = await fetch("/api/analyze", {
@@ -715,15 +922,33 @@ analyzeBtn.addEventListener("click", async () => {
   if (!currentAudioFile) return;
   hideError();
   analyzeBtn.disabled = true;
-  analyzeStatus.textContent = "Transcribing & analyzing clip with Workers AI...";
+  analyzeStatus.textContent = "Reading script PDFs and analyzing speech with Workers AI...";
 
   try {
     const project = getActiveProject();
     const clipNotes = contextInput.value.trim();
+    const projectScriptPdf = project ? await getProjectScriptPdf(project) : null;
+    let clipScriptPdf = clipScriptPdfInput.files?.[0] || null;
+    if (activeClipId) {
+      let existing = projectClips.find((clip) => clip.id === activeClipId);
+      if (existing && clipScriptPdf) {
+        existing = await saveClipPdfAttachment(existing, clipScriptPdf);
+        projectClips = projectClips.map((clip) =>
+          clip.id === existing.id ? existing : clip
+        );
+        clipScriptPdfStatus.textContent = `Attached clip script PDF: ${existing.scriptPdfName}.`;
+        clipScriptPdfInput.value = "";
+        saveClipPdfBtn.disabled = true;
+      } else if (existing) {
+        clipScriptPdf = await getClipScriptPdf(existing);
+      }
+    }
     const data = await analyzeClipRequest(
       currentAudioFile,
       currentProsody,
-      buildCombinedContext(project, clipNotes)
+      buildCombinedContext(project, clipNotes),
+      projectScriptPdf,
+      clipScriptPdf
     );
 
     if (project) {
@@ -745,9 +970,14 @@ analyzeBtn.addEventListener("click", async () => {
         const saved = await saveClipToProject({
           title,
           notes: clipNotes,
+          scriptPdf: clipScriptPdf,
           analysis: data
         });
         activeClipId = saved.id;
+        clipScriptPdfStatus.textContent = saved.scriptPdfName
+          ? `Attached clip script PDF: ${saved.scriptPdfName}. Choose a file to replace it.`
+          : "No clip script PDF attached.";
+        saveClipPdfBtn.disabled = true;
       }
       if (currentUser) await refreshProjects(project.id);
       else await loadActiveProject();
@@ -773,15 +1003,19 @@ analyzeProjectBtn.addEventListener("click", async () => {
 
   try {
     const analyzedClips = [];
+    const projectScriptPdf = await getProjectScriptPdf(project);
     for (let i = 0; i < projectClips.length; i++) {
       const clip = projectClips[i];
       if (!clip.analysis) {
         projectAnalyzeStatus.textContent = `Transcribing & analyzing clip ${i + 1} of ${projectClips.length}: "${clip.title}"...`;
         const file = await getClipAudioFile(clip);
+        const clipScriptPdf = await getClipScriptPdf(clip);
         const analysis = await analyzeClipRequest(
           file,
           clip.prosody,
-          buildCombinedContext(project, clip.notes)
+          buildCombinedContext(project, clip.notes),
+          projectScriptPdf,
+          clipScriptPdf
         );
         const updated = await updateSavedClip({ ...clip, analysis });
         analyzedClips.push(updated);
@@ -1044,6 +1278,22 @@ function formatTime(sec) {
   const mins = Math.floor(s / 60);
   const rem = (s % 60).toFixed(1).padStart(4, "0");
   return `${String(mins).padStart(2, "0")}:${rem}`;
+}
+
+function validatePdfSelection(file) {
+  if (!file.name.toLowerCase().endsWith(".pdf")) {
+    return "Please upload a PDF file (.pdf).";
+  }
+  if (file.type && file.type.toLowerCase() !== "application/pdf") {
+    return "Please upload a PDF file; other file types are not supported.";
+  }
+  if (file.size === 0) {
+    return "The selected PDF is empty.";
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    return "PDF files must be 10 MB or smaller.";
+  }
+  return null;
 }
 
 function showError(msg) {
