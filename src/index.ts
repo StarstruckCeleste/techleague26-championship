@@ -11,6 +11,7 @@ import {
   parseProjectCoaching
 } from "./analysis";
 import { ASR_MODELS, LLM_MODELS, resolveAllowedModel } from "./models";
+import { handleAccountRoutes } from "./routes-account";
 import type {
   AnalysisResponse,
   Env,
@@ -269,7 +270,7 @@ export default {
     if (url.pathname === "/api/health" && request.method === "GET") {
       return Response.json({
         ok: true,
-        service: "presentation-speech-analyzer",
+        service: "voicecritic",
         defaults: {
           asr: env.DEFAULT_ASR_MODEL || ASR_MODELS[0].id,
           llm: env.DEFAULT_LLM_MODEL || LLM_MODELS[0].id
@@ -309,6 +310,14 @@ export default {
     }
 
     if (url.pathname.startsWith("/api/")) {
+      try {
+        const accountResponse = await handleAccountRoutes(request, env, url);
+        if (accountResponse) return accountResponse;
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Account request failed.";
+        return Response.json({ error: message }, { status: 500 });
+      }
       return Response.json({ error: "Not found" }, { status: 404 });
     }
 

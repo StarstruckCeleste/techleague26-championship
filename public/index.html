@@ -3,20 +3,54 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Presentation Speech Analyzer — Cloudflare Workers AI</title>
+    <title>VoiceCritic — Presentation Speech Analyzer</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <div class="app-shell">
       <header class="topbar">
         <div>
-          <span class="badge">Cloudflare Workers AI</span>
-          <h1>Presentation Speech Analyzer</h1>
+          <span class="badge">Cloudflare Workers AI + D1</span>
+          <h1>VoiceCritic</h1>
           <p class="subtitle">
             Group presentation clips into personal projects with shared context, then analyze individual clips or your entire presentation together.
           </p>
         </div>
+        <div class="account-bar">
+          <span id="accountBadge" class="status-pill muted">Guest (Local)</span>
+          <button id="openAuthBtn" class="btn btn-secondary btn-sm" type="button">Sign In / Register</button>
+          <button id="logoutBtn" class="btn btn-secondary btn-sm hidden" type="button">Sign Out</button>
+        </div>
       </header>
+
+      <div id="authModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+        <div class="modal-card card">
+          <div class="section-header">
+            <h2 id="authModalTitle">Sign In to VoiceCritic</h2>
+            <button id="closeAuthBtn" class="btn btn-secondary btn-sm" type="button">Close</button>
+          </div>
+          <div class="auth-tabs">
+            <button id="tabLogin" class="chip active" type="button">Sign In</button>
+            <button id="tabRegister" class="chip" type="button">Create Account</button>
+          </div>
+          <form id="authForm" class="auth-form">
+            <label id="displayNameField" class="field hidden">
+              <span>Display Name</span>
+              <input id="authDisplayName" type="text" placeholder="e.g., Alex" />
+            </label>
+            <label class="field">
+              <span>Email</span>
+              <input id="authEmail" type="email" required placeholder="you@example.com" />
+            </label>
+            <label class="field">
+              <span>Password (min 8 chars)</span>
+              <input id="authPassword" type="password" required minlength="8" placeholder="••••••••" />
+            </label>
+            <p id="authError" class="error-banner hidden"></p>
+            <button id="authSubmitBtn" class="btn btn-accent" type="submit">Sign In</button>
+          </form>
+        </div>
+      </div>
 
       <main class="layout">
         <!-- 1. Personal Projects Workspace -->

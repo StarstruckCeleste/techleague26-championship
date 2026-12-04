@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "presentation-speech-analyzer",
+  "name": "voicecritic",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-04",
   "compatibility_flags": ["nodejs_compat"],
@@ -18,6 +18,13 @@
   "ai": {
     "binding": "AI"
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "voicecritic-db",
+      "database_id": "0b4cc443-f761-4459-b025-69e25bcb7fb6"
+    }
+  ],
   "vars": {
     "DEFAULT_ASR_MODEL": "@cf/deepgram/nova-3",
     "DEFAULT_LLM_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"

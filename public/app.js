@@ -58,6 +58,25 @@ const filterBar = document.getElementById("filterBar");
 const issuesList = document.getElementById("issuesList");
 const transcriptFlow = document.getElementById("transcriptFlow");
 
+const accountBadge = document.getElementById("accountBadge");
+const openAuthBtn = document.getElementById("openAuthBtn");
+const logoutBtn = document.getElementById("logoutBtn");
+const authModal = document.getElementById("authModal");
+const closeAuthBtn = document.getElementById("closeAuthBtn");
+const tabLogin = document.getElementById("tabLogin");
+const tabRegister = document.getElementById("tabRegister");
+const authModalTitle = document.getElementById("authModalTitle");
+const authForm = document.getElementById("authForm");
+const displayNameField = document.getElementById("displayNameField");
+const authDisplayName = document.getElementById("authDisplayName");
+const authEmail = document.getElementById("authEmail");
+const authPassword = document.getElementById("authPassword");
+const authError = document.getElementById("authError");
+const authSubmitBtn = document.getElementById("authSubmitBtn");
+
+let currentUser = null;
+let authMode = "login";
+
 let projects = [];
 let activeProjectId = null;
 let projectClips = [];
@@ -76,8 +95,98 @@ let previewObjectUrl = null;
 
 async function init() {
   await loadModelCatalog();
+  await loadCurrentUser();
   await refreshProjects();
 }
+
+async function loadCurrentUser() {
+  try {
+    const res = await fetch("/api/auth/me");
+    if (!res.ok) return;
+    const data = await res.json();
+    currentUser = data.user || null;
+  } catch {
+    currentUser = null;
+  }
+  renderAccountBar();
+}
+
+function renderAccountBar() {
+  if (currentUser) {
+    accountBadge.textContent = `${currentUser.displayName} (Cloud)`;
+    openAuthBtn.classList.add("hidden");
+    logoutBtn.classList.remove("hidden");
+  } else {
+    accountBadge.textContent = "Guest (Local)";
+    openAuthBtn.classList.remove("hidden");
+    logoutBtn.classList.add("hidden");
+  }
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  authError.classList.add("hidden");
+  const isRegister = mode === "register";
+  tabLogin.classList.toggle("active", !isRegister);
+  tabRegister.classList.toggle("active", isRegister);
+  displayNameField.classList.toggle("hidden", !isRegister);
+  authModalTitle.textContent = isRegister ? "Create VoiceCritic Account" : "Sign In to VoiceCritic";
+  authSubmitBtn.textContent = isRegister ? "Create Account" : "Sign In";
+}
+
+openAuthBtn.addEventListener("click", () => {
+  setAuthMode("login");
+  authModal.classList.remove("hidden");
+});
+
+closeAuthBtn.addEventListener("click", () => {
+  authModal.classList.add("hidden");
+});
+
+tabLogin.addEventListener("click", () => setAuthMode("login"));
+tabRegister.addEventListener("click", () => setAuthMode("register"));
+
+authForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  authError.classList.add("hidden");
+  const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+  const payload = {
+    email: authEmail.value.trim(),
+    password: authPassword.value,
+    ...(authMode === "register" ? { displayName: authDisplayName.value.trim() } : {})
+  };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || "Authentication failed.");
+    }
+    currentUser = data.user;
+    authModal.classList.add("hidden");
+    authPassword.value = "";
+    renderAccountBar();
+    activeProjectId = null;
+    await refreshProjects();
+  } catch (err) {
+    authError.textContent = err instanceof Error ? err.message : "Authentication failed.";
+    authError.classList.remove("hidden");
+  }
+});
+
+logoutBtn.addEventListener("click", async () => {
+  await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+  currentUser = null;
+  activeProjectId = null;
+  activeClipId = null;
+  resultsSection.classList.add("hidden");
+  renderAccountBar();
+  await refreshProjects();
+});
 
 async function loadModelCatalog() {
   try {
@@ -110,15 +219,39 @@ async function loadModelCatalog() {
 }
 
 async function refreshProjects(selectId = null) {
-  projects = await listProjects();
-  if (projects.length === 0) {
-    const starter = await createProject({
-      name: "My Presentation",
-      context: "General spoken presentation",
-      asrModel: asrSelect.value,
-      llmModel: llmSelect.value
-    });
-    projects = [starter];
+  if (currentUser) {
+    const res = await fetch("/api/projects");
+    if (res.ok) {
+      const data = await res.json();
+      projects = data.projects || [];
+    }
+    if (projects.length === 0) {
+      const createdRes = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "My Presentation",
+          context: "General spoken presentation",
+          asrModel: asrSelect.value,
+          llmModel: llmSelect.value
+        })
+      });
+      if (createdRes.ok) {
+        const createdData = await createdRes.json();
+        projects = [createdData.project];
+      }
+    }
+  } else {
+    projects = await listProjects();
+    if (projects.length === 0) {
+      const starter = await createProject({
+        name: "My Presentation",
+        context: "General spoken presentation",
+        asrModel: asrSelect.value,
+        llmModel: llmSelect.value
+      });
+      projects = [starter];
+    }
   }
 
   activeProjectId = selectId && projects.some((p) => p.id === selectId)
@@ -156,7 +289,9 @@ async function loadActiveProject() {
   if (project.asrModel) asrSelect.value = project.asrModel;
   if (project.llmModel) llmSelect.value = project.llmModel;
 
-  projectClips = await listClipsByProject(project.id);
+  projectClips = currentUser
+    ? project.clips || []
+    : await listClipsByProject(project.id);
   clipCount.textContent = String(projectClips.length);
   analyzeProjectBtn.disabled = projectClips.length === 0;
 
@@ -240,13 +375,26 @@ projectForm.addEventListener("submit", async (e) => {
   if (editingProjectId) {
     const existing = projects.find((p) => p.id === editingProjectId);
     if (existing) {
-      await updateProject({
-        ...existing,
-        name,
-        context,
-        asrModel: asrSelect.value,
-        llmModel: llmSelect.value
-      });
+      if (currentUser) {
+        await fetch(`/api/projects/${encodeURIComponent(existing.id)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name,
+            context,
+            asrModel: asrSelect.value,
+            llmModel: llmSelect.value
+          })
+        });
+      } else {
+        await updateProject({
+          ...existing,
+          name,
+          context,
+          asrModel: asrSelect.value,
+          llmModel: llmSelect.value
+        });
+      }
       projectForm.classList.add("hidden");
       editingProjectId = null;
       await refreshProjects(existing.id);
@@ -254,22 +402,45 @@ projectForm.addEventListener("submit", async (e) => {
     }
   }
 
-  const created = await createProject({
-    name,
-    context,
-    asrModel: asrSelect.value,
-    llmModel: llmSelect.value
-  });
+  let createdId = null;
+  if (currentUser) {
+    const res = await fetch("/api/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        context,
+        asrModel: asrSelect.value,
+        llmModel: llmSelect.value
+      })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      createdId = data.project.id;
+    }
+  } else {
+    const created = await createProject({
+      name,
+      context,
+      asrModel: asrSelect.value,
+      llmModel: llmSelect.value
+    });
+    createdId = created.id;
+  }
   projectForm.classList.add("hidden");
   editingProjectId = null;
   resultsSection.classList.add("hidden");
-  await refreshProjects(created.id);
+  await refreshProjects(createdId);
 });
 
 deleteProjectBtn.addEventListener("click", async () => {
   const project = getActiveProject();
   if (!project || projects.length <= 1) return;
-  await deleteProject(project.id);
+  if (currentUser) {
+    await fetch(`/api/projects/${encodeURIComponent(project.id)}`, { method: "DELETE" });
+  } else {
+    await deleteProject(project.id);
+  }
   activeProjectId = null;
   activeClipId = null;
   resultsSection.classList.add("hidden");
@@ -284,12 +455,17 @@ clipsList.addEventListener("click", async (e) => {
   if (!clip) return;
 
   if (btn.dataset.action === "remove") {
-    await deleteClip(clip.id);
+    if (currentUser) {
+      await fetch(`/api/clips/${encodeURIComponent(clip.id)}`, { method: "DELETE" });
+      await refreshProjects(activeProjectId);
+    } else {
+      await deleteClip(clip.id);
+      await loadActiveProject();
+    }
     if (activeClipId === clip.id) {
       activeClipId = null;
       resultsSection.classList.add("hidden");
     }
-    await loadActiveProject();
     return;
   }
 
@@ -414,11 +590,29 @@ saveClipBtn.addEventListener("click", async () => {
     blob: currentAudioFile,
     prosody: currentProsody
   });
+  if (currentUser) {
+    await fetch(`/api/projects/${encodeURIComponent(activeProjectId)}/clips`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: saved.id,
+        title: saved.title,
+        notes: saved.notes,
+        fileName: saved.fileName,
+        mimeType: saved.mimeType,
+        size: saved.size,
+        prosody: saved.prosody,
+        analysis: null
+      })
+    });
+    await refreshProjects(activeProjectId);
+  } else {
+    await loadActiveProject();
+  }
   activeClipId = saved.id;
   clipTitleInput.value = "";
   contextInput.value = "";
   analyzeStatus.textContent = `Saved "${saved.title}" to project.`;
-  await loadActiveProject();
 });
 
 async function analyzeClipRequest(file, prosody, combinedContext) {
@@ -560,12 +754,30 @@ analyzeProjectBtn.addEventListener("click", async () => {
       throw new Error(report.error || `Project analysis failed (${res.status})`);
     }
 
-    const updatedProject = await updateProject({
+    if (currentUser) {
+      await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          asrModel: asrSelect.value,
+          llmModel: llmSelect.value,
+          projectAnalysis: report
+        })
+      });
+    } else {
+      await updateProject({
+        ...project,
+        asrModel: asrSelect.value,
+        llmModel: llmSelect.value,
+        projectAnalysis: report
+      });
+    }
+    const updatedProject = {
       ...project,
       asrModel: asrSelect.value,
       llmModel: llmSelect.value,
       projectAnalysis: report
-    });
+    };
 
     projects = projects.map((p) => (p.id === updatedProject.id ? updatedProject : p));
     projectClips = analyzedClips;

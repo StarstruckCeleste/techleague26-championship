@@ -1,8 +1,15 @@
 export interface Env {
   AI: Ai;
   ASSETS: Fetcher;
+  DB?: D1Database;
   DEFAULT_ASR_MODEL?: string;
   DEFAULT_LLM_MODEL?: string;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  displayName: string;
 }
 
 export type SpeechIssueCategory =
