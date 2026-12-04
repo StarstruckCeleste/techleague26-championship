@@ -309,8 +309,6 @@ async function loadActiveProject() {
   clipStorageLabel.textContent = currentUser
     ? "Projects, audio clips, and script PDFs are saved in your cloud account"
     : "Guest projects, audio, and script PDFs are stored in this browser (IndexedDB)";
-  clipCount.textContent = String(projectClips.length);
-  analyzeProjectBtn.disabled = projectClips.length === 0;
 
   renderClipsList();
   renderProjectReport(project.projectAnalysis);
@@ -321,6 +319,9 @@ function getActiveProject() {
 }
 
 function renderClipsList() {
+  clipCount.textContent = String(projectClips.length);
+  analyzeProjectBtn.disabled = projectClips.length === 0;
+
   if (projectClips.length === 0) {
     clipsList.innerHTML = `<p class="muted small">No clips in this project yet. Record or upload a clip below and click "Add Clip to Project".</p>`;
     return;
@@ -420,6 +421,9 @@ projectForm.addEventListener("submit", async (e) => {
   const context = projectContextInput.value.trim();
   const scriptPdf = projectScriptPdfInput.files?.[0] || null;
 
+  const projectSaveBtn = projectForm.querySelector('button[type="submit"]');
+  projectSaveBtn.disabled = true;
+  projectSaveBtn.textContent = editingProjectId ? "Saving Changes..." : "Creating Project...";
   try {
     if (editingProjectId) {
       const existing = projects.find((p) => p.id === editingProjectId);
@@ -506,6 +510,9 @@ projectForm.addEventListener("submit", async (e) => {
     await refreshProjects(createdId);
   } catch (err) {
     showError(err instanceof Error ? err.message : "Could not save this project.");
+  } finally {
+    projectSaveBtn.disabled = false;
+    projectSaveBtn.textContent = "Save Project";
   }
 });
 
@@ -761,6 +768,9 @@ clipScriptPdfInput.addEventListener("change", () => {
 saveClipBtn.addEventListener("click", async () => {
   if (!currentAudioFile || !activeProjectId) return;
   hideError();
+  saveClipBtn.disabled = true;
+  saveClipBtn.textContent = "Saving Clip...";
+  analyzeStatus.textContent = "Saving clip to project...";
   const title =
     clipTitleInput.value.trim() ||
     currentAudioFile.name.replace(/\.[^.]+$/, "") ||
@@ -777,12 +787,21 @@ saveClipBtn.addEventListener("click", async () => {
       ? `Attached clip script PDF: ${saved.scriptPdfName}. Choose a file to replace it.`
       : "No clip script PDF attached.";
     saveClipPdfBtn.disabled = true;
-    await loadActiveProject();
-    refreshClipDownloadButtons();
+    projectClips = [...projectClips, saved];
+    if (currentUser) {
+      projects = projects.map((project) =>
+        project.id === activeProjectId ? { ...project, clips: projectClips } : project
+      );
+    }
     renderClipsList();
+    refreshClipDownloadButtons();
     analyzeStatus.textContent = `Saved "${saved.title}" to project.`;
   } catch (err) {
     showError(err instanceof Error ? err.message : "Could not save this clip.");
+    analyzeStatus.textContent = "Clip save failed.";
+  } finally {
+    saveClipBtn.disabled = !currentAudioFile || !activeProjectId;
+    saveClipBtn.textContent = "Add New Clip to Project";
   }
 });
 
@@ -791,11 +810,19 @@ saveClipPdfBtn.addEventListener("click", async () => {
   const file = clipScriptPdfInput.files?.[0];
   if (!clip || !file) return;
   hideError();
+  saveClipPdfBtn.disabled = true;
+  saveClipPdfBtn.textContent = "Saving Script PDF...";
+  analyzeStatus.textContent = "Saving script PDF to clip...";
   try {
     const updated = await saveClipPdfAttachment(clip, file);
     projectClips = projectClips.map((item) =>
       item.id === updated.id ? updated : item
     );
+    if (currentUser) {
+      projects = projects.map((project) =>
+        project.id === activeProjectId ? { ...project, clips: projectClips } : project
+      );
+    }
     renderClipsList();
     clipScriptPdfInput.value = "";
     clipScriptPdfStatus.textContent = `Attached clip script PDF: ${updated.scriptPdfName}. Choose a file to replace it.`;
@@ -804,6 +831,10 @@ saveClipPdfBtn.addEventListener("click", async () => {
     analyzeStatus.textContent = `Saved PDF script for "${updated.title}".`;
   } catch (err) {
     showError(err instanceof Error ? err.message : "Could not save this clip PDF.");
+    analyzeStatus.textContent = "Script PDF save failed.";
+  } finally {
+    saveClipPdfBtn.textContent = "Save Script to Clip";
+    saveClipPdfBtn.disabled = !activeClipId || !clipScriptPdfInput.files?.[0];
   }
 });
 
