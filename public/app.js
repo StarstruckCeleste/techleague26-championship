@@ -44,6 +44,8 @@ const asrSelect = document.getElementById("asrSelect");
 const llmSelect = document.getElementById("llmSelect");
 const saveClipBtn = document.getElementById("saveClipBtn");
 const saveClipPdfBtn = document.getElementById("saveClipPdfBtn");
+const downloadClipBtn = document.getElementById("downloadClipBtn");
+const downloadClipPdfBtn = document.getElementById("downloadClipPdfBtn");
 const clearClipBtn = document.getElementById("clearClipBtn");
 const analyzeBtn = document.getElementById("analyzeBtn");
 const analyzeStatus = document.getElementById("analyzeStatus");
@@ -362,6 +364,7 @@ projectSelect.addEventListener("change", async () => {
   clipScriptPdfInput.value = "";
   clipScriptPdfStatus.textContent = "No clip script PDF selected.";
   saveClipPdfBtn.disabled = true;
+  refreshClipDownloadButtons();
   resultsSection.classList.add("hidden");
   await loadActiveProject();
 });
@@ -525,6 +528,7 @@ deleteProjectBtn.addEventListener("click", async () => {
   }
   activeProjectId = null;
   activeClipId = null;
+  refreshClipDownloadButtons();
   resultsSection.classList.add("hidden");
   await refreshProjects();
 });
@@ -621,6 +625,7 @@ function clearClipEditor() {
   }
   resultsSection.classList.add("hidden");
   analyzeStatus.textContent = "";
+  refreshClipDownloadButtons();
   renderClipsList();
 }
 
@@ -639,6 +644,7 @@ async function setAudioClip(fileOrBlob, fileName, cachedProsody = undefined) {
         });
 
   currentAudioFile = file;
+  refreshClipDownloadButtons();
   if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
   previewObjectUrl = URL.createObjectURL(file);
   audioPlayer.src = previewObjectUrl;
@@ -734,6 +740,7 @@ clipScriptPdfInput.addEventListener("change", () => {
   const file = clipScriptPdfInput.files?.[0];
   if (!file) {
     saveClipPdfBtn.disabled = true;
+    refreshClipDownloadButtons();
     return;
   }
   const error = validatePdfSelection(file);
@@ -741,12 +748,14 @@ clipScriptPdfInput.addEventListener("change", () => {
     clipScriptPdfInput.value = "";
     clipScriptPdfStatus.textContent = error;
     saveClipPdfBtn.disabled = true;
+    refreshClipDownloadButtons();
     showError(error);
     return;
   }
   hideError();
   clipScriptPdfStatus.textContent = `Selected ${file.name}.`;
   saveClipPdfBtn.disabled = !activeClipId;
+  refreshClipDownloadButtons();
 });
 
 saveClipBtn.addEventListener("click", async () => {
@@ -769,6 +778,7 @@ saveClipBtn.addEventListener("click", async () => {
       : "No clip script PDF attached.";
     saveClipPdfBtn.disabled = true;
     await loadActiveProject();
+    refreshClipDownloadButtons();
     renderClipsList();
     analyzeStatus.textContent = `Saved "${saved.title}" to project.`;
   } catch (err) {
@@ -790,6 +800,7 @@ saveClipPdfBtn.addEventListener("click", async () => {
     clipScriptPdfInput.value = "";
     clipScriptPdfStatus.textContent = `Attached clip script PDF: ${updated.scriptPdfName}. Choose a file to replace it.`;
     saveClipPdfBtn.disabled = true;
+    refreshClipDownloadButtons();
     analyzeStatus.textContent = `Saved PDF script for "${updated.title}".`;
   } catch (err) {
     showError(err instanceof Error ? err.message : "Could not save this clip PDF.");
@@ -919,6 +930,56 @@ async function getClipScriptPdf(clip) {
     `/api/clips/${encodeURIComponent(clip.id)}/script-pdf`
   );
 }
+
+function refreshClipDownloadButtons() {
+  downloadClipBtn.disabled = !currentAudioFile;
+  const clip = projectClips.find((item) => item.id === activeClipId);
+  downloadClipPdfBtn.disabled =
+    !clipScriptPdfInput.files?.[0] &&
+    !clip?.scriptPdfAvailable &&
+    !clip?.scriptPdf;
+}
+
+function downloadFile(file, fileName) {
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.hidden = true;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+downloadClipBtn.addEventListener("click", () => {
+  if (!currentAudioFile) return;
+  hideError();
+  try {
+    downloadFile(currentAudioFile, currentAudioFile.name || "clip");
+  } catch (err) {
+    showError(err instanceof Error ? err.message : "Could not download this clip.");
+  }
+});
+
+downloadClipPdfBtn.addEventListener("click", async () => {
+  hideError();
+  try {
+    const selectedPdf = clipScriptPdfInput.files?.[0];
+    if (selectedPdf) {
+      downloadFile(selectedPdf, selectedPdf.name);
+      return;
+    }
+
+    const clip = projectClips.find((item) => item.id === activeClipId);
+    if (!clip) throw new Error("No script PDF is attached to this clip.");
+    const scriptPdf = await getClipScriptPdf(clip);
+    if (!scriptPdf) throw new Error("No script PDF is attached to this clip.");
+    downloadFile(scriptPdf, scriptPdf.name || "script.pdf");
+  } catch (err) {
+    showError(err instanceof Error ? err.message : "Could not download this script PDF.");
+  }
+});
 
 async function analyzeClipRequest(
   file,
