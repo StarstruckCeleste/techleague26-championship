@@ -18,6 +18,12 @@
   "ai": {
     "binding": "AI"
   },
+  "r2_buckets": [
+    {
+      "binding": "AUDIO_BUCKET",
+      "bucket_name": "voicecritic-audio"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

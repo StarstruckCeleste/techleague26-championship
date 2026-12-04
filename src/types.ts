@@ -2,6 +2,7 @@ export interface Env {
   AI: Ai;
   ASSETS: Fetcher;
   DB?: D1Database;
+  AUDIO_BUCKET?: R2Bucket;
   DEFAULT_ASR_MODEL?: string;
   DEFAULT_LLM_MODEL?: string;
 }

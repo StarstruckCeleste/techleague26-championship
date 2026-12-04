@@ -21,10 +21,18 @@ A deploy-ready Cloudflare Workers + Workers AI base template for analyzing spoke
 ```bash
 npm install
 npm run cf-typegen
+npx wrangler r2 bucket create voicecritic-audio
+npx wrangler d1 migrations apply voicecritic-db --local
 npm run dev
 ```
 
 > **Note:** Workers AI (`env.AI`) executes remotely on Cloudflare's GPU network even during `wrangler dev`, so you must authenticate first with `npx wrangler login`.
+
+Signed-in projects and clip metadata are stored in D1. Their uploaded audio files
+are stored privately in the `voicecritic-audio` R2 bucket and are only served to
+the owning account. Create that bucket before deploying, and apply D1 migrations
+to the remote database with `npx wrangler d1 migrations apply voicecritic-db --remote`.
+Guest projects and audio remain local in browser IndexedDB.
 
 ## Verification
 

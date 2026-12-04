@@ -24,6 +24,7 @@ const activeProjectTitle = document.getElementById("activeProjectTitle");
 const activeProjectContext = document.getElementById("activeProjectContext");
 const editProjectContextBtn = document.getElementById("editProjectContextBtn");
 const clipCount = document.getElementById("clipCount");
+const clipStorageLabel = document.getElementById("clipStorageLabel");
 const clipsList = document.getElementById("clipsList");
 
 const recordBtn = document.getElementById("recordBtn");
@@ -292,6 +293,9 @@ async function loadActiveProject() {
   projectClips = currentUser
     ? project.clips || []
     : await listClipsByProject(project.id);
+  clipStorageLabel.textContent = currentUser
+    ? "Audio and project data stored in your cloud account"
+    : "Stored locally in your browser (IndexedDB)";
   clipCount.textContent = String(projectClips.length);
   analyzeProjectBtn.disabled = projectClips.length === 0;
 
@@ -470,14 +474,30 @@ clipsList.addEventListener("click", async (e) => {
   }
 
   if (btn.dataset.action === "inspect") {
-    activeClipId = clip.id;
-    clipTitleInput.value = clip.title;
-    contextInput.value = clip.notes || "";
-    const file = new File([clip.blob], clip.fileName, { type: clip.mimeType });
-    await setAudioClip(file, clip.fileName, clip.prosody);
-    renderClipsList();
-    if (clip.analysis) {
-      renderResults(clip.analysis, clip.title);
+    try {
+      let audioBlob;
+      if (currentUser) {
+        const res = await fetch(`/api/clips/${encodeURIComponent(clip.id)}/audio`);
+        if (!res.ok) {
+          const data = await res.json();
+          throw new Error(data.error || `Audio download failed (${res.status})`);
+        }
+        audioBlob = await res.blob();
+      } else {
+        audioBlob = clip.blob;
+      }
+      if (!audioBlob) throw new Error("Audio file is unavailable for this clip.");
+      activeClipId = clip.id;
+      clipTitleInput.value = clip.title;
+      contextInput.value = clip.notes || "";
+      const file = new File([audioBlob], clip.fileName, { type: clip.mimeType });
+      await setAudioClip(file, clip.fileName, clip.prosody);
+      renderClipsList();
+      if (clip.analysis) {
+        renderResults(clip.analysis, clip.title);
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : "Could not load this clip.");
     }
   }
 });
@@ -581,39 +601,84 @@ saveClipBtn.addEventListener("click", async () => {
     clipTitleInput.value.trim() ||
     currentAudioFile.name.replace(/\.[^.]+$/, "") ||
     `Clip ${projectClips.length + 1}`;
-  const saved = await addClipToProject({
-    projectId: activeProjectId,
-    title,
-    notes: contextInput.value.trim(),
-    fileName: currentAudioFile.name,
-    mimeType: currentAudioFile.type,
-    blob: currentAudioFile,
-    prosody: currentProsody
-  });
-  if (currentUser) {
-    await fetch(`/api/projects/${encodeURIComponent(activeProjectId)}/clips`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id: saved.id,
-        title: saved.title,
-        notes: saved.notes,
-        fileName: saved.fileName,
-        mimeType: saved.mimeType,
-        size: saved.size,
-        prosody: saved.prosody,
-        analysis: null
-      })
+  try {
+    const saved = await saveClipToProject({
+      title,
+      notes: contextInput.value.trim()
     });
-    await refreshProjects(activeProjectId);
-  } else {
+    activeClipId = saved.id;
     await loadActiveProject();
+    renderClipsList();
+    clipTitleInput.value = "";
+    contextInput.value = "";
+    analyzeStatus.textContent = `Saved "${saved.title}" to project.`;
+  } catch (err) {
+    showError(err instanceof Error ? err.message : "Could not save this clip.");
   }
-  activeClipId = saved.id;
-  clipTitleInput.value = "";
-  contextInput.value = "";
-  analyzeStatus.textContent = `Saved "${saved.title}" to project.`;
 });
+
+async function saveClipToProject({ title, notes, analysis = null }) {
+  const projectId = activeProjectId;
+  if (!projectId || !currentAudioFile) throw new Error("Select a project and audio clip first.");
+
+  if (!currentUser) {
+    return addClipToProject({
+      projectId,
+      title,
+      notes,
+      fileName: currentAudioFile.name,
+      mimeType: currentAudioFile.type,
+      blob: currentAudioFile,
+      prosody: currentProsody,
+      analysis
+    });
+  }
+
+  const formData = new FormData();
+  formData.append("audio", currentAudioFile, currentAudioFile.name);
+  formData.append("title", title);
+  formData.append("notes", notes);
+  formData.append("fileName", currentAudioFile.name);
+  formData.append("mimeType", currentAudioFile.type || "audio/webm");
+  if (currentProsody) formData.append("prosody", JSON.stringify(currentProsody));
+  if (analysis) formData.append("analysis", JSON.stringify(analysis));
+
+  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/clips`, {
+    method: "POST",
+    body: formData
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `Clip upload failed (${res.status})`);
+  return data.clip;
+}
+
+async function updateSavedClip(clip) {
+  if (!currentUser) return updateClip(clip);
+  const res = await fetch(`/api/clips/${encodeURIComponent(clip.id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: clip.title,
+      notes: clip.notes,
+      prosody: clip.prosody,
+      analysis: clip.analysis
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `Clip update failed (${res.status})`);
+  return clip;
+}
+
+async function getClipAudioFile(clip) {
+  if (!currentUser) {
+    if (!clip.blob) throw new Error(`Audio file for "${clip.title}" is unavailable.`);
+    return new File([clip.blob], clip.fileName, { type: clip.mimeType });
+  }
+  const res = await fetch(`/api/clips/${encodeURIComponent(clip.id)}/audio`);
+  const data = res.ok ? null : await res.json();
+  if (!res.ok) throw new Error(data.error || `Audio download failed (${res.status})`);
+  return new File([await res.blob()], clip.fileName, { type: clip.mimeType });
+}
 
 async function analyzeClipRequest(file, prosody, combinedContext) {
   const formData = new FormData();
@@ -665,7 +730,7 @@ analyzeBtn.addEventListener("click", async () => {
       if (activeClipId) {
         const existing = projectClips.find((c) => c.id === activeClipId);
         if (existing) {
-          await updateClip({
+          await updateSavedClip({
             ...existing,
             title: clipTitleInput.value.trim() || existing.title,
             notes: clipNotes,
@@ -677,19 +742,15 @@ analyzeBtn.addEventListener("click", async () => {
           clipTitleInput.value.trim() ||
           currentAudioFile.name.replace(/\.[^.]+$/, "") ||
           `Clip ${projectClips.length + 1}`;
-        const saved = await addClipToProject({
-          projectId: project.id,
+        const saved = await saveClipToProject({
           title,
           notes: clipNotes,
-          fileName: currentAudioFile.name,
-          mimeType: currentAudioFile.type,
-          blob: currentAudioFile,
-          prosody: currentProsody,
           analysis: data
         });
         activeClipId = saved.id;
       }
-      await loadActiveProject();
+      if (currentUser) await refreshProjects(project.id);
+      else await loadActiveProject();
     }
 
     renderResults(data, clipTitleInput.value.trim() || currentAudioFile.name);
@@ -716,13 +777,13 @@ analyzeProjectBtn.addEventListener("click", async () => {
       const clip = projectClips[i];
       if (!clip.analysis) {
         projectAnalyzeStatus.textContent = `Transcribing & analyzing clip ${i + 1} of ${projectClips.length}: "${clip.title}"...`;
-        const file = new File([clip.blob], clip.fileName, { type: clip.mimeType });
+        const file = await getClipAudioFile(clip);
         const analysis = await analyzeClipRequest(
           file,
           clip.prosody,
           buildCombinedContext(project, clip.notes)
         );
-        const updated = await updateClip({ ...clip, analysis });
+        const updated = await updateSavedClip({ ...clip, analysis });
         analyzedClips.push(updated);
       } else {
         analyzedClips.push(clip);
