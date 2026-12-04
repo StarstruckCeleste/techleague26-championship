@@ -1,6 +1,6 @@
 # VoiceCritic
 
-VoiceCritic is a browser-based presentation practice and speech-coaching app. Record or upload short speech clips, organize them into projects, and get timestamped feedback on delivery, pacing, word choice, fillers, and stuttering.
+VoiceCritic is an AI-powered speech and presentation coach built and deployed on Cloudflare. Record or upload short clips, organize them into projects, and get timestamped feedback on delivery, pacing, word choice, fillers, and stuttering—all through one application.
 
 **Try it:** [voicecritic.starstruckceleste-5db.workers.dev](https://voicecritic.starstruckceleste-5db.workers.dev)
 
@@ -26,10 +26,13 @@ The app defaults to Deepgram Nova-3 for transcription and Llama 3.3 for coaching
 ## Technology
 
 - **Frontend:** HTML, CSS, and JavaScript; Web Audio API for browser-side prosody analysis
-- **API and hosting:** Cloudflare Workers and Workers AI
+- **Application logic and global deployment:** Cloudflare Workers, serving the API and static frontend
+- **AI inference:** Workers AI for transcription and speech coaching
 - **Account data:** Cloudflare D1
 - **Uploaded audio and PDFs:** private Cloudflare R2 bucket
 - **Tests:** Vitest; TypeScript type checking
+
+The application, API, AI inference, database, and file storage are configured together in `wrangler.jsonc` and deployed with `npm run deploy`. No separate app host, AI platform, database service, or object-storage provider is needed.
 
 Guest projects and files remain in IndexedDB in the browser. For signed-in accounts, D1 stores project and clip metadata, while R2 stores audio and PDF contents. File routes require authentication.
 
